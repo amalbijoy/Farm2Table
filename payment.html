@@ -111,25 +111,152 @@
   <script src="app.js"></script>
   <script>
     const BALANCE = 99999;
+    let activeOrderId = null;
+    let activeOrderTotal = null;
+    let activeOrderItemsKey = null;
+    let activeLegacySnapshot = null;
 
-    // Load pending order total (falls back to computing from products if legacy order lacks total)
-    function loadCartTotal() {
-      const orders = getOrders();
-      const pendingIndex = getPendingOrderIndex(orders);
-      const total = pendingIndex >= 0 ? calculateOrderTotal(orders[pendingIndex]) : 0;
+    function getRequestedOrderId() {
+      if (typeof window === "undefined" || !window.location) return null;
+      let search = "";
+      if (typeof window.location.search === "string" && window.location.search.length > 0) {
+        search = window.location.search;
+      } else if (typeof window.location.href === "string") {
+        const queryIndex = window.location.href.indexOf("?");
+        if (queryIndex >= 0) {
+          const hashIndex = window.location.href.indexOf("#", queryIndex);
+          search = hashIndex >= 0
+            ? window.location.href.slice(queryIndex, hashIndex)
+            : window.location.href.slice(queryIndex);
+        }
+      }
+      if (!search) return null;
+
+      let orderId = null;
+      if (typeof URLSearchParams === "function") {
+        orderId = new URLSearchParams(search).get("orderId");
+      } else {
+        const trimmed = search.startsWith("?") ? search.slice(1) : search;
+        for (const pair of trimmed.split("&")) {
+          if (!pair) continue;
+          const eqIdx = pair.indexOf("=");
+          const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+          const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
+          try {
+            if (decodeURIComponent(rawKey.replace(/\+/g, " ")) === "orderId") {
+              orderId = decodeURIComponent(rawVal.replace(/\+/g, " "));
+              break;
+            }
+          } catch {
+            // Ignore malformed percent-encoding
+          }
+        }
+      }
+      return typeof orderId === "string" && orderId.trim() !== "" ? orderId : null;
+    }
+
+    function resetActiveOrder() {
+      activeOrderId = null;
+      activeOrderTotal = null;
+      activeOrderItemsKey = null;
+      activeLegacySnapshot = null;
+    }
+
+    function updateDisplayedTotal(total) {
       const totalEl = document.getElementById("cart-total");
       if (totalEl) {
         totalEl.textContent = "₹" + formatCurrency(total);
       }
+    }
+
+    function bindOrder(order, index, orders) {
+      const total = calculateOrderTotal(order);
+      activeOrderTotal = total;
+      activeOrderItemsKey = serializeOrderItems(order.items);
+      if (typeof order.id === "string" && order.id.trim() !== "") {
+        activeOrderId = order.id;
+        activeLegacySnapshot = null;
+      } else {
+        activeOrderId = null;
+        activeLegacySnapshot = createLegacyOrderSnapshot(order, index, orders);
+      }
+      updateDisplayedTotal(total);
       return total;
     }
 
-    // Payment processing
+    // Load and bind the exact pending order total (prefers ?orderId=... when present)
+    function loadCartTotal() {
+      const orders = getOrders();
+      const requestedOrderId = getRequestedOrderId();
+      let targetIndex = -1;
+
+      if (requestedOrderId !== null) {
+        const idx = findOrderIndexById(orders, requestedOrderId);
+        if (idx >= 0 && orders[idx].status === "Pending") {
+          targetIndex = idx;
+        }
+      } else {
+        targetIndex = getPendingOrderIndex(orders);
+      }
+
+      if (targetIndex < 0) {
+        resetActiveOrder();
+        updateDisplayedTotal(0);
+        return 0;
+      }
+
+      return bindOrder(orders[targetIndex], targetIndex, orders);
+    }
+
+    function findBoundOrderIndex(orders) {
+      if (activeOrderId !== null) {
+        return findOrderIndexById(orders, activeOrderId);
+      }
+      if (activeLegacySnapshot !== null) {
+        return findLegacyOrderIndex(orders, activeLegacySnapshot);
+      }
+      return -1;
+    }
+
+    // Payment processing for the exact order bound when the page loaded
     function processPayment() {
       const orders = getOrders();
-      const pendingIndex = getPendingOrderIndex(orders);
-      if (pendingIndex < 0) {
-        alert("No pending order to pay for.");
+      const hasBoundOrder =
+        activeOrderTotal !== null && (activeOrderId !== null || activeLegacySnapshot !== null);
+
+      if (!hasBoundOrder) {
+        loadCartTotal();
+        if (activeOrderTotal !== null) {
+          alert("No pending order was loaded. Please review the updated order total before paying.");
+        } else {
+          alert("No pending order to pay for.");
+        }
+        return false;
+      }
+
+      const targetIndex = findBoundOrderIndex(orders);
+      if (targetIndex < 0) {
+        loadCartTotal();
+        alert("The displayed order is no longer available. Please review the updated order summary.");
+        return false;
+      }
+
+      const targetOrder = orders[targetIndex];
+      if (targetOrder.status !== "Pending") {
+        loadCartTotal();
+        alert(
+          "The displayed order is no longer pending (status: " +
+          targetOrder.status +
+          "). Please review the updated order summary."
+        );
+        return false;
+      }
+
+      const currentTotal = calculateOrderTotal(targetOrder);
+      const currentItemsKey = serializeOrderItems(targetOrder.items);
+      if (currentTotal !== activeOrderTotal || currentItemsKey !== activeOrderItemsKey) {
+        bindOrder(targetOrder, targetIndex, orders);
+        alert("The displayed order was modified before payment. Please review the updated total before paying.");
         return false;
       }
 
@@ -139,18 +266,18 @@
         return false;
       }
 
-      const total = calculateOrderTotal(orders[pendingIndex]);
       const method = selected.value;
 
-      if (method === "Debit Card" && total > BALANCE) {
+      if (method === "Debit Card" && currentTotal > BALANCE) {
         alert("Payment Failed: Insufficient balance on Debit Card!");
         return false;
       }
 
       alert("Payment Successful via " + method + "!");
-      orders[pendingIndex].status = "Paid";
-      orders[pendingIndex].total = total;
+      targetOrder.status = "Paid";
+      targetOrder.total = currentTotal;
       saveOrders(orders);
+      resetActiveOrder();
       window.location.href = "delivery.html";
       return true;
     }

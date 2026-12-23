@@ -174,6 +174,7 @@ function loadAppContext({ storageInitial = {}, elements = {}, queryMap = {}, ext
     window: win,
     alert: (msg) => alerts.push(String(msg)),
     crypto: { randomUUID: () => "uuid-fixed-1234" },
+    URLSearchParams,
     setTimeout,
     clearTimeout,
     setInterval,
@@ -347,6 +348,36 @@ test("renderOrders avoids XSS injection, handles unknown products, and supports 
   assert.deepEqual(Array.from(remaining, (o) => o.id), ["ord-paid"]);
 });
 
+function loadPaymentContext({
+  orders = [],
+  href = "payment.html",
+  search = "",
+  paymentMethod = "Debit Card",
+  extraGlobals = {},
+} = {}) {
+  const cartTotalEl = new FakeElement("span", "cart-total");
+  const payBtn = new FakeElement("button", "pay-btn");
+  const radio = new FakeElement("input", "debit");
+  radio.value = paymentMethod;
+
+  const ctx = loadAppContext({
+    storageInitial: { orders: JSON.stringify(orders) },
+    elements: {
+      "cart-total": cartTotalEl,
+      "pay-btn": payBtn,
+    },
+    queryMap: { "input[name='payment']:checked": [radio] },
+    extraGlobals,
+  });
+
+  ctx.window.location.href = href;
+  if (search) ctx.window.location.search = search;
+
+  const paymentScript = extractInlineScript("payment.html");
+  vm.runInContext(paymentScript, ctx.context, { filename: "payment.html" });
+  return { ...ctx, cartTotalEl, payBtn, radio };
+}
+
 test("checkout stores order total and payment.html charges the pending order accurately", () => {
   const checkoutBtn = new FakeElement("button", "checkout-btn");
   const countEl = new FakeElement("span", "cart-count");
@@ -371,12 +402,15 @@ test("checkout stores order total and payment.html charges the pending order acc
   vm.runInContext("setupCheckout()", context);
   checkoutBtn.dispatch("click");
 
-  assert.equal(win.location.href, "payment.html");
   assert.equal(vm.runInContext("getCart().length", context), 0);
   const ordersAfterCheckout = vm.runInContext("getOrders()", context);
   assert.equal(ordersAfterCheckout.length, 1);
   assert.equal(ordersAfterCheckout[0].total, 1120);
   assert.equal(ordersAfterCheckout[0].status, "Pending");
+  assert.equal(
+    win.location.href,
+    `payment.html?orderId=${encodeURIComponent(ordersAfterCheckout[0].id)}`
+  );
 
   const paymentScript = extractInlineScript("payment.html");
   vm.runInContext(paymentScript, context, { filename: "payment.html" });
@@ -387,6 +421,9 @@ test("checkout stores order total and payment.html charges the pending order acc
     { id: "big", items: [{ id: "p5", qty: 250 }], total: 125000, status: "Pending" },
     { id: "old-cancelled", items: [{ id: "p1", qty: 1 }], total: 40, status: "Cancelled" },
   ]));
+  win.location.href = "payment.html?orderId=big";
+  vm.runInContext("loadCartTotal()", context);
+  assert.equal(cartTotalEl.textContent, "₹125000.00");
   assert.equal(vm.runInContext("processPayment()", context), false);
   assert.match(alerts.at(-1), /Insufficient balance/);
   assert.equal(vm.runInContext("getOrders()[1].status", context), "Cancelled");
@@ -396,7 +433,9 @@ test("checkout stores order total and payment.html charges the pending order acc
     { id: "valid", items: [{ id: "p5", qty: 2 }, { id: "p2", qty: 1 }], total: 1120, status: "Pending" },
     { id: "done", items: [{ id: "p1", qty: 1 }], total: 40, status: "Delivered" },
   ]));
-  win.location.href = "";
+  win.location.href = "payment.html?orderId=valid";
+  vm.runInContext("loadCartTotal()", context);
+  assert.equal(cartTotalEl.textContent, "₹1120.00");
   assert.equal(vm.runInContext("processPayment()", context), true);
   assert.equal(vm.runInContext("getOrders()[0].status", context), "Paid");
   assert.equal(vm.runInContext("getOrders()[1].status", context), "Delivered");
@@ -405,6 +444,297 @@ test("checkout stores order total and payment.html charges the pending order acc
   // Refuses payment when no pending order exists
   assert.equal(vm.runInContext("processPayment()", context), false);
   assert.match(alerts.at(-1), /No pending order/);
+});
+
+test("payment.html pays only the bound ₹40 order when a ₹500 pending order is appended before Pay Now", () => {
+  // 1. Bound via ?orderId=...
+  const { context, localStorage, cartTotalEl, payBtn, window: win } = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-40",
+  });
+  assert.equal(cartTotalEl.textContent, "₹40.00");
+
+  // Another tab appends a ₹500 pending order before the user clicks Pay Now
+  const withNewOrder = JSON.parse(localStorage.getItem("orders"));
+  withNewOrder.push({ id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" });
+  localStorage.setItem("orders", JSON.stringify(withNewOrder));
+
+  payBtn.dispatch("click");
+
+  const updated = vm.runInContext("getOrders()", context);
+  assert.equal(updated[0].id, "ord-40");
+  assert.equal(updated[0].status, "Paid");
+  assert.equal(updated[0].total, 40);
+  assert.equal(updated[1].id, "ord-500");
+  assert.equal(updated[1].status, "Pending");
+  assert.equal(win.location.href, "delivery.html");
+
+  // 2. Direct load without ?orderId still binds to the displayed ₹40 order
+  const direct = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html",
+  });
+  assert.equal(direct.cartTotalEl.textContent, "₹40.00");
+
+  const directOrders = JSON.parse(direct.localStorage.getItem("orders"));
+  directOrders.push({ id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" });
+  direct.localStorage.setItem("orders", JSON.stringify(directOrders));
+
+  assert.equal(vm.runInContext("processPayment()", direct.context), true);
+  const directAfter = vm.runInContext("getOrders()", direct.context);
+  assert.equal(directAfter[0].status, "Paid");
+  assert.equal(directAfter[1].status, "Pending");
+});
+
+test("payment.html handles legacy orders without id safely when another pending order is appended", () => {
+  const { context, localStorage, cartTotalEl, payBtn, window: win } = loadPaymentContext({
+    orders: [
+      { items: [{ id: "p1", qty: 1 }], status: "Pending" }, // legacy ₹40 order with no id and no total
+    ],
+    href: "payment.html",
+  });
+  assert.equal(cartTotalEl.textContent, "₹40.00");
+
+  // Append ₹500 pending orders (both with id and legacy without id) before Pay Now
+  localStorage.setItem("orders", JSON.stringify([
+    { items: [{ id: "p1", qty: 1 }], status: "Pending" },
+    { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+    { items: [{ id: "p5", qty: 1 }], status: "Pending" },
+  ]));
+
+  payBtn.dispatch("click");
+
+  const updated = vm.runInContext("getOrders()", context);
+  assert.equal(updated.length, 3);
+  assert.equal(updated[0].status, "Paid");
+  assert.equal(updated[0].total, 40);
+  assert.equal(updated[1].id, "ord-500");
+  assert.equal(updated[1].status, "Pending");
+  assert.equal(updated[2].status, "Pending");
+  assert.equal(win.location.href, "delivery.html");
+
+  // Duplicate identical legacy orders: if bound index is removed, refuse instead of charging the sibling
+  const dup = loadPaymentContext({
+    orders: [
+      { items: [{ id: "p1", qty: 1 }], status: "Pending" },
+      { items: [{ id: "p1", qty: 1 }], status: "Pending" },
+    ],
+    href: "payment.html",
+  });
+  dup.localStorage.setItem("orders", JSON.stringify([
+    { items: [{ id: "p1", qty: 1 }], status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", dup.context), false);
+  assert.equal(vm.runInContext("getOrders()[0].status", dup.context), "Pending");
+
+  // Legacy order renders cleanly in delivery list without "Order undefined" and can be cancelled
+  const orderList = new FakeElement("div", "order-list");
+  const deliveryCtx = loadAppContext({
+    storageInitial: {
+      orders: JSON.stringify([{ items: [{ id: "p1", qty: 1 }], status: "Pending" }]),
+    },
+    elements: { "order-list": orderList },
+  });
+  vm.runInContext("renderOrders()", deliveryCtx.context);
+  assert.equal(orderList.querySelector("h3").textContent, "Order #1");
+  orderList.querySelector("button").dispatch("click");
+  assert.equal(vm.runInContext("getOrders()[0].status", deliveryCtx.context), "Cancelled");
+});
+
+test("payment.html refuses payment and refreshes UI when bound order is cancelled, paid, removed, or modified", () => {
+  // 1. Target order cancelled before Pay Now
+  const cancelled = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-40",
+  });
+  assert.equal(cancelled.cartTotalEl.textContent, "₹40.00");
+  cancelled.localStorage.setItem("orders", JSON.stringify([
+    { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Cancelled" },
+    { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", cancelled.context), false);
+  assert.match(cancelled.alerts.at(-1), /no longer pending/i);
+  assert.equal(cancelled.cartTotalEl.textContent, "₹0.00");
+  assert.equal(vm.runInContext("getOrders()[0].status", cancelled.context), "Cancelled");
+  assert.equal(vm.runInContext("getOrders()[1].status", cancelled.context), "Pending");
+
+  // 2. Target order already paid before Pay Now
+  const alreadyPaid = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-40",
+  });
+  alreadyPaid.localStorage.setItem("orders", JSON.stringify([
+    { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Paid" },
+    { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", alreadyPaid.context), false);
+  assert.match(alreadyPaid.alerts.at(-1), /no longer pending/i);
+  assert.equal(alreadyPaid.cartTotalEl.textContent, "₹0.00");
+  assert.equal(vm.runInContext("getOrders()[1].status", alreadyPaid.context), "Pending");
+
+  // 3. Target order removed before Pay Now
+  const removed = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-40",
+  });
+  removed.localStorage.setItem("orders", JSON.stringify([
+    { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", removed.context), false);
+  assert.match(removed.alerts.at(-1), /no longer available/i);
+  assert.equal(removed.cartTotalEl.textContent, "₹0.00");
+  assert.equal(vm.runInContext("getOrders()[0].status", removed.context), "Pending");
+
+  // 4. Target order modified (total/items changed) before Pay Now
+  const modified = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-40",
+  });
+  modified.localStorage.setItem("orders", JSON.stringify([
+    { id: "ord-40", items: [{ id: "p1", qty: 2 }], total: 80, status: "Pending" },
+    { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", modified.context), false);
+  assert.match(modified.alerts.at(-1), /modified/i);
+  assert.equal(modified.cartTotalEl.textContent, "₹80.00");
+  assert.equal(vm.runInContext("getOrders()[0].status", modified.context), "Pending");
+  assert.equal(vm.runInContext("getOrders()[1].status", modified.context), "Pending");
+
+  // After reviewing refreshed ₹80.00 total, user can pay the modified order without touching ord-500
+  assert.equal(vm.runInContext("processPayment()", modified.context), true);
+  assert.equal(vm.runInContext("getOrders()[0].status", modified.context), "Paid");
+  assert.equal(vm.runInContext("getOrders()[0].total", modified.context), 80);
+  assert.equal(vm.runInContext("getOrders()[1].status", modified.context), "Pending");
+
+  // 5. Same total but swapped item still detected as modified
+  const swapped = loadPaymentContext({
+    orders: [
+      { id: "ord-swap", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-swap",
+  });
+  swapped.localStorage.setItem("orders", JSON.stringify([
+    { id: "ord-swap", items: [{ id: "p10", qty: 1 }], total: 40, status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", swapped.context), false);
+  assert.match(swapped.alerts.at(-1), /modified/i);
+  assert.equal(vm.runInContext("getOrders()[0].status", swapped.context), "Pending");
+
+  // 6. Page opened showing ₹0.00 (no pending order), then a ₹500 order appears before Pay Now -> refused and refreshed
+  const emptyThenAdded = loadPaymentContext({
+    orders: [],
+    href: "payment.html",
+  });
+  assert.equal(emptyThenAdded.cartTotalEl.textContent, "₹0.00");
+  emptyThenAdded.localStorage.setItem("orders", JSON.stringify([
+    { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+  ]));
+  assert.equal(vm.runInContext("processPayment()", emptyThenAdded.context), false);
+  assert.match(emptyThenAdded.alerts.at(-1), /review/i);
+  assert.equal(emptyThenAdded.cartTotalEl.textContent, "₹500.00");
+  assert.equal(vm.runInContext("getOrders()[0].status", emptyThenAdded.context), "Pending");
+});
+
+test("payment.html ?orderId targets a specific pending order and does not fall back when unavailable", () => {
+  // Targets specific earlier pending order despite newer ₹500 order at end
+  const targeted = loadPaymentContext({
+    orders: [
+      { id: "ord-40", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+      { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+    ],
+    search: "?orderId=ord-40",
+  });
+  assert.equal(targeted.cartTotalEl.textContent, "₹40.00");
+  assert.equal(vm.runInContext("processPayment()", targeted.context), true);
+  const targetedOrders = vm.runInContext("getOrders()", targeted.context);
+  assert.equal(targetedOrders[0].status, "Paid");
+  assert.equal(targetedOrders[1].status, "Pending");
+
+  // Supports encoded special characters in orderId (including fallback parser when URLSearchParams is absent)
+  const specialId = "order/40 & test=1";
+  const encoded = loadPaymentContext({
+    orders: [
+      { id: specialId, items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+      { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+    ],
+    href: `payment.html?foo=1&orderId=${encodeURIComponent(specialId)}#top`,
+    extraGlobals: { URLSearchParams: undefined },
+  });
+  assert.equal(encoded.cartTotalEl.textContent, "₹40.00");
+  assert.equal(vm.runInContext("processPayment()", encoded.context), true);
+  assert.equal(vm.runInContext("getOrders()[0].status", encoded.context), "Paid");
+  assert.equal(vm.runInContext("getOrders()[1].status", encoded.context), "Pending");
+
+  // Does NOT fall back to another pending order when requested ?orderId is cancelled or missing
+  const missingTarget = loadPaymentContext({
+    orders: [
+      { id: "ord-cancelled", items: [{ id: "p1", qty: 1 }], total: 40, status: "Cancelled" },
+      { id: "ord-500", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+    ],
+    href: "payment.html?orderId=ord-cancelled",
+  });
+  assert.equal(missingTarget.cartTotalEl.textContent, "₹0.00");
+  assert.equal(vm.runInContext("processPayment()", missingTarget.context), false);
+  assert.match(missingTarget.alerts.at(-1), /No pending order/i);
+  assert.equal(vm.runInContext("getOrders()[1].status", missingTarget.context), "Pending");
+});
+
+test("setupCheckout assigns unique order IDs and navigates with orderId query param", () => {
+  const checkoutBtn = new FakeElement("button", "checkout-btn");
+  const countEl = new FakeElement("span", "cart-count");
+
+  const { context, localStorage, window: win } = loadAppContext({
+    elements: { "checkout-btn": checkoutBtn, "cart-count": countEl },
+    extraGlobals: { crypto: undefined },
+  });
+
+  vm.runInContext("setupCheckout()", context);
+
+  localStorage.setItem("cart", JSON.stringify([{ id: "p1", qty: 1 }]));
+  checkoutBtn.dispatch("click");
+  const firstHref = win.location.href;
+
+  localStorage.setItem("cart", JSON.stringify([{ id: "p5", qty: 1 }]));
+  checkoutBtn.dispatch("click");
+  const secondHref = win.location.href;
+
+  const orders = vm.runInContext("getOrders()", context);
+  assert.equal(orders.length, 2);
+  assert.ok(orders[0].id && orders[1].id);
+  assert.notEqual(orders[0].id, orders[1].id);
+  assert.equal(firstHref, `payment.html?orderId=${encodeURIComponent(orders[0].id)}`);
+  assert.equal(secondHref, `payment.html?orderId=${encodeURIComponent(orders[1].id)}`);
+
+  // Even if crypto.randomUUID repeats an existing ID, checkout guarantees uniqueness
+  const collidingBtn = new FakeElement("button", "checkout-btn");
+  const colliding = loadAppContext({
+    storageInitial: {
+      orders: JSON.stringify([{ id: "uuid-fixed-1234", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" }]),
+      cart: JSON.stringify([{ id: "p5", qty: 1 }]),
+    },
+    elements: { "checkout-btn": collidingBtn },
+  });
+  vm.runInContext("setupCheckout()", colliding.context);
+  collidingBtn.dispatch("click");
+  const collidingOrders = vm.runInContext("getOrders()", colliding.context);
+  assert.equal(collidingOrders.length, 2);
+  assert.notEqual(collidingOrders[0].id, collidingOrders[1].id);
+  assert.equal(
+    colliding.window.location.href,
+    `payment.html?orderId=${encodeURIComponent(collidingOrders[1].id)}`
+  );
 });
 
 test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and click updates safely", () => {

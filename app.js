@@ -102,6 +102,108 @@ function calculateOrderTotal(order) {
   return calculateItemsTotal(order ? order.items : []);
 }
 
+let orderIdCounter = 0;
+
+function generateOrderId(existingOrders) {
+  const existingIds = new Set(
+    Array.isArray(existingOrders)
+      ? existingOrders.map(o => (o && typeof o.id === "string" ? o.id : "")).filter(Boolean)
+      : []
+  );
+
+  let candidate = "";
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    candidate = crypto.randomUUID();
+  }
+  if (!candidate || existingIds.has(candidate)) {
+    do {
+      orderIdCounter += 1;
+      const randomPart = Math.random().toString(36).slice(2, 8);
+      candidate = `order-${Date.now()}-${orderIdCounter}-${randomPart}`;
+    } while (existingIds.has(candidate));
+  }
+  return candidate;
+}
+
+function sanitizeOrders(orders) {
+  if (!Array.isArray(orders)) return [];
+  return orders
+    .filter(o => o && typeof o === "object" && typeof o.status === "string" && o.status.trim() !== "")
+    .map(o => {
+      const normalized = {};
+      if (typeof o.id === "string" && o.id.trim() !== "") {
+        normalized.id = o.id;
+      } else if (typeof o.id === "number" && Number.isFinite(o.id)) {
+        normalized.id = String(o.id);
+      }
+      normalized.items = sanitizeCartItems(o.items);
+      if (typeof o.total === "number" && Number.isFinite(o.total) && o.total >= 0) {
+        normalized.total = Math.round(o.total * 100) / 100;
+      }
+      normalized.status = o.status;
+      return normalized;
+    });
+}
+
+function serializeOrderItems(items) {
+  return JSON.stringify(sanitizeCartItems(items));
+}
+
+function matchesLegacySnapshot(order, snapshot) {
+  if (!order || typeof order !== "object" || !snapshot) return false;
+  if (typeof order.id === "string" && order.id.trim() !== "") return false;
+  return (
+    serializeOrderItems(order.items) === snapshot.itemsKey &&
+    calculateOrderTotal(order) === snapshot.total
+  );
+}
+
+function createLegacyOrderSnapshot(order, index, orders) {
+  const base = {
+    index,
+    itemsKey: serializeOrderItems(order ? order.items : []),
+    total: calculateOrderTotal(order),
+  };
+  const duplicateCount = Array.isArray(orders)
+    ? orders.filter(o => matchesLegacySnapshot(o, base)).length
+    : 1;
+  return {
+    index: base.index,
+    itemsKey: base.itemsKey,
+    total: base.total,
+    duplicateCount,
+  };
+}
+
+function findOrderIndexById(orders, orderId) {
+  if (!Array.isArray(orders) || typeof orderId !== "string" || orderId.trim() === "") {
+    return -1;
+  }
+  return orders.findIndex(o => o && o.id === orderId);
+}
+
+function findLegacyOrderIndex(orders, snapshot) {
+  if (!Array.isArray(orders) || !snapshot) return -1;
+  if (
+    Number.isInteger(snapshot.index) &&
+    snapshot.index >= 0 &&
+    snapshot.index < orders.length &&
+    matchesLegacySnapshot(orders[snapshot.index], snapshot)
+  ) {
+    return snapshot.index;
+  }
+  if (snapshot.duplicateCount !== 1) {
+    return -1;
+  }
+  const matches = [];
+  for (let i = 0; i < orders.length; i++) {
+    if (matchesLegacySnapshot(orders[i], snapshot)) {
+      matches.push(i);
+    }
+  }
+  return matches.length === 1 ? matches[0] : -1;
+}
+
 function getPendingOrderIndex(orders) {
   for (let i = orders.length - 1; i >= 0; i--) {
     if (orders[i] && orders[i].status === "Pending") return i;
@@ -153,23 +255,11 @@ function saveCart(cart) {
 }
 
 function getOrders() {
-  return safeReadArray("orders")
-    .filter(o => o && typeof o === "object" && typeof o.id === "string" && typeof o.status === "string")
-    .map(o => {
-      const normalized = {
-        id: o.id,
-        items: sanitizeCartItems(o.items),
-        status: o.status,
-      };
-      if (typeof o.total === "number" && Number.isFinite(o.total) && o.total >= 0) {
-        normalized.total = Math.round(o.total * 100) / 100;
-      }
-      return normalized;
-    });
+  return sanitizeOrders(safeReadArray("orders"));
 }
 
 function saveOrders(orders) {
-  localStorage.setItem("orders", JSON.stringify(Array.isArray(orders) ? orders : []));
+  localStorage.setItem("orders", JSON.stringify(sanitizeOrders(orders)));
 }
 
 // Update cart count everywhere
@@ -445,10 +535,9 @@ function setupCheckout() {
 
     const total = calculateItemsTotal(validCart);
     const orders = getOrders();
+    const orderId = generateOrderId(orders);
     orders.push({
-      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : "ORD-" + Date.now(),
+      id: orderId,
       items: validCart,
       total,
       status: "Pending",
@@ -457,7 +546,7 @@ function setupCheckout() {
     saveCart([]);
     updateCartCount();
 
-    window.location.href = "payment.html";
+    window.location.href = `payment.html?orderId=${encodeURIComponent(orderId)}`;
   });
 }
 
@@ -475,12 +564,12 @@ function renderOrders() {
     return;
   }
 
-  orders.forEach(order => {
+  orders.forEach((order, index) => {
     const el = document.createElement("div");
     el.className = "card";
 
     const heading = document.createElement("h3");
-    heading.textContent = `Order ${order.id}`;
+    heading.textContent = order.id ? `Order ${order.id}` : `Order #${index + 1}`;
 
     const statusLine = document.createElement("p");
     statusLine.textContent = "Status: ";
@@ -516,7 +605,13 @@ function renderOrders() {
       cancelBtn.type = "button";
       cancelBtn.className = "btn secondary small";
       cancelBtn.textContent = "Cancel Order";
-      cancelBtn.addEventListener("click", () => cancelOrder(order.id));
+      cancelBtn.addEventListener("click", () => {
+        if (order.id) {
+          cancelOrder(order.id);
+        } else {
+          cancelLegacyOrder(createLegacyOrderSnapshot(order, index, orders));
+        }
+      });
 
       actions.appendChild(cancelBtn);
       el.appendChild(note);
@@ -529,7 +624,7 @@ function renderOrders() {
 
 // Cancellation of orders
 function cancelOrder(orderId) {
-  if (typeof orderId !== "string") return;
+  if (typeof orderId !== "string" || orderId.trim() === "") return;
   const orders = getOrders();
   const order = orders.find(o => o.id === orderId);
 
@@ -545,6 +640,23 @@ function cancelOrder(orderId) {
   saveOrders(orders);
   renderOrders();
   alert(`Order ${orderId} has been cancelled. You will be refunded the full amount within 24 hours.`);
+}
+
+function cancelLegacyOrder(snapshot) {
+  const orders = getOrders();
+  const targetIndex = findLegacyOrderIndex(orders, snapshot);
+  if (targetIndex < 0) return;
+
+  const order = orders[targetIndex];
+  if (order.status !== "Pending" && order.status !== "Paid") {
+    alert("This order cannot be cancelled (already processed).");
+    return;
+  }
+
+  order.status = "Cancelled";
+  saveOrders(orders);
+  renderOrders();
+  alert(`Order #${targetIndex + 1} has been cancelled. You will be refunded the full amount within 24 hours.`);
 }
 
 // Clear up delivery history

@@ -13,12 +13,12 @@ The implementation is intentionally client-side. Product and farmer records are 
 - Product and farmer listings
 - Client-side cart management
 - Quantity controls
-- Mock checkout and order creation
+- Mock checkout and order-bound payment flow (`payment.html?orderId=...`)
 - Order status and cancellation prototype
 - Delivery-status UI
 - Farmer login/dashboard pages
 - Responsive HTML/CSS/JavaScript interface
-- Order IDs generated with `crypto.randomUUID()` when available, with a timestamp fallback
+- Unique order IDs generated with `crypto.randomUUID()` when available, with a collision-safe timestamp/counter fallback, plus safe snapshot binding for legacy orders without an ID
 
 ## Data validation and tests
 
@@ -30,7 +30,7 @@ node tests/validate_data.mjs
 node --test tests/app.test.mjs
 ```
 
-The checks verify that product and farmer IDs are unique, local asset and image references exist, HTML pages include baseline viewport/accessibility markup, cart and checkout totals stay accurate, `localStorage` corruption and order rendering stay safe against crashes/XSS, payment updates only pending orders, and the farmer dashboard handles offline chart loading and stock updates cleanly.
+The checks verify that product and farmer IDs are unique, local asset and image references exist, HTML pages include baseline viewport/accessibility markup, cart and checkout totals stay accurate, `localStorage` corruption and order rendering stay safe against crashes/XSS, checkout creates unique order IDs and binds `payment.html` via `?orderId=...` (and safe snapshots for legacy orders without IDs) so payment charges only the exact displayed pending order and refuses/refreshes if it was cancelled, paid, removed, or modified, and the farmer dashboard handles offline chart loading and stock updates cleanly.
 
 The product catalogue currently uses unique IDs, including separate IDs for Apples and Watermelon.
 
