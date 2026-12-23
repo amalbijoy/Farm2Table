@@ -1,9 +1,11 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>Farm2Table - Payment</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Payment - Farm2Table</title>
   <style>
+    * { box-sizing: border-box; }
     body {
       font-family: Arial, sans-serif;
       background: #f9fafb;
@@ -25,8 +27,15 @@
       border-radius: 12px;
       box-shadow: 0 4px 10px rgba(0,0,0,0.1);
     }
-    h2 {
+    fieldset {
+      border: none;
+      margin: 0;
+      padding: 0;
+    }
+    legend {
       color: #4f46e5;
+      font-size: 1.5rem;
+      font-weight: 700;
       margin-bottom: 1rem;
     }
     .payment-option {
@@ -57,6 +66,16 @@
     .btn:hover {
       background: #4338ca;
     }
+    :where(a, button, input):focus-visible {
+      outline: 3px solid #4f46e5;
+      outline-offset: 2px;
+    }
+    @media (max-width: 640px) {
+      .container {
+        margin: 1rem;
+        padding: 1.25rem;
+      }
+    }
   </style>
 </head>
 <body>
@@ -64,72 +83,81 @@
     <h1>Secure Payment</h1>
   </header>
 
-  <div class="container">
-    <h2>Choose Payment Method</h2>
-    <div class="payment-option">
-      <input type="radio" id="debit" name="payment" value="Debit Card" checked>
-      <label for="debit">Debit Card (Balance: <span id="balance">₹99,999</span>)</label>
-    </div>
-    <div class="payment-option">
-      <input type="radio" id="credit" name="payment" value="Credit Card">
-      <label for="credit">Credit Card</label>
-    </div>
-    <div class="payment-option">
-      <input type="radio" id="upi" name="payment" value="UPI">
-      <label for="upi">UPI</label>
-    </div>
-    <div class="payment-option">
-      <input type="radio" id="wallet" name="payment" value="Wallet">
-      <label for="wallet">Wallet</label>
-    </div>
+  <main class="container">
+    <fieldset>
+      <legend>Choose Payment Method</legend>
+      <div class="payment-option">
+        <input type="radio" id="debit" name="payment" value="Debit Card" checked>
+        <label for="debit">Debit Card (Balance: <span id="balance">₹99,999</span>)</label>
+      </div>
+      <div class="payment-option">
+        <input type="radio" id="credit" name="payment" value="Credit Card">
+        <label for="credit">Credit Card</label>
+      </div>
+      <div class="payment-option">
+        <input type="radio" id="upi" name="payment" value="UPI">
+        <label for="upi">UPI</label>
+      </div>
+      <div class="payment-option">
+        <input type="radio" id="wallet" name="payment" value="Wallet">
+        <label for="wallet">Wallet</label>
+      </div>
+    </fieldset>
 
-    <div class="balance">Your Cart Total: <span id="cart-total">₹0</span></div>
-    <button class="btn" onclick="processPayment()">Pay Now</button>
-  </div>
+    <div class="balance">Your Order Total: <span id="cart-total">₹0.00</span></div>
+    <button type="button" id="pay-btn" class="btn">Pay Now</button>
+  </main>
 
+  <script src="app.js"></script>
   <script>
     const BALANCE = 99999;
 
-    function getCart() {
-      return JSON.parse(localStorage.getItem("cart") || "[]");
-    }
-
-    // Load cart total
+    // Load pending order total (falls back to computing from products if legacy order lacks total)
     function loadCartTotal() {
-      const cart = getCart();
-      const products = JSON.parse(localStorage.getItem("products") || "[]"); 
-      let total = 0;
-      if (products.length > 0) {
-        cart.forEach(item => {
-          const product = products.find(p => p.id === item.id);
-          if (product) total += product.price * item.qty;
-        });
+      const orders = getOrders();
+      const pendingIndex = getPendingOrderIndex(orders);
+      const total = pendingIndex >= 0 ? calculateOrderTotal(orders[pendingIndex]) : 0;
+      const totalEl = document.getElementById("cart-total");
+      if (totalEl) {
+        totalEl.textContent = "₹" + formatCurrency(total);
       }
-      document.getElementById("cart-total").textContent = "₹" + total;
       return total;
     }
 
     // Payment processing
     function processPayment() {
-      const total = loadCartTotal();
-      const method = document.querySelector("input[name='payment']:checked").value;
+      const orders = getOrders();
+      const pendingIndex = getPendingOrderIndex(orders);
+      if (pendingIndex < 0) {
+        alert("No pending order to pay for.");
+        return false;
+      }
+
+      const selected = document.querySelector("input[name='payment']:checked");
+      if (!selected) {
+        alert("Please select a payment method.");
+        return false;
+      }
+
+      const total = calculateOrderTotal(orders[pendingIndex]);
+      const method = selected.value;
 
       if (method === "Debit Card" && total > BALANCE) {
         alert("Payment Failed: Insufficient balance on Debit Card!");
-        return;
+        return false;
       }
 
       alert("Payment Successful via " + method + "!");
-      // update last order status to Paid
-      let orders = JSON.parse(localStorage.getItem("orders") || "[]");
-      if (orders.length > 0) {
-        orders[orders.length - 1].status = "Paid";
-        localStorage.setItem("orders", JSON.stringify(orders));
-      }
+      orders[pendingIndex].status = "Paid";
+      orders[pendingIndex].total = total;
+      saveOrders(orders);
       window.location.href = "delivery.html";
+      return true;
     }
 
-    // preload cart total
+    document.getElementById("pay-btn").addEventListener("click", processPayment);
+
+    // Preload pending order total
     loadCartTotal();
   </script>
 </body>

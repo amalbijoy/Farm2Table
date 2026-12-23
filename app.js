@@ -1,8 +1,8 @@
 /* 
-  FarmLink Demo Frontend
+  Farm2Table Demo Frontend
   - Uses localStorage for cart & order persistence
-  - Pseudo data for products & farmers
-  - Delivery status is mocked
+  - Sample data for products & farmers
+  - Delivery status and payment are mocked
 */
 
 const products = [
@@ -13,7 +13,7 @@ const products = [
   { id: "p5", title: "Honey (250ml)", price: 500, farmer: "Vineet", category: "other", image:"images/honey.jpg"},
   { id: "p6", title: "Bananas (12pcs)", price: 60, farmer: "Ajay Sharma", category: "fruit", image:"images/bananas.jpg"},
   { id: "p7", title: "Grapes (250gm)", price: 100, farmer: "Santosh Ram", category: "fruit", image:"images/grapes.jpg"},
-  { id: "p8", title: "Apples (5pcs)", price:100, farmer : "Satvik", category: "fruit", image:"images/apples.jpg" },
+  { id: "p8", title: "Apples (5pcs)", price: 100, farmer : "Satvik", category: "fruit", image:"images/apples.jpg" },
   { id: "p19", title: "Watermelon (1pc)", price: 80, farmer : "Amal", category: "fruit", image:"images/watermelon.jpg" },
   { id: "p9", title: "Fresh Carrots (250gm)", price: 30, farmer: "Ashok", category: "vegetable", image:"images/carrots.jpg"},
   { id: "p10", title: "beetroot (250gm)", price: 40, farmer: "Ravi Kumar", category: "vegetable", image:"images/beetroot.jpg"},
@@ -25,7 +25,6 @@ const products = [
   { id: "p16", title: "Oranges (250gm)", price: 50, farmer: "Karan", category:"fruit", image:"images/oranges.jpg"},
   { id: "p17", title: "Pineapple (1pc)", price: 50, farmer: "Karan", category: "fruit", image: "images/pineapples.jpg"},
   { id: "p18", title: "Strawberries (250gm)", price: 80, farmer: "Teja", category: "fruit", image: "images/strawberries.jpg"},
-
 ];
 
 const farmers = [
@@ -44,28 +43,143 @@ const farmers = [
   { id: "f13", name: "Teja", location: "kolar", status:"(Verified)", description:"2nd generation orchard farmer cultivating exotic fruits. Practices integrated pest management and organic fertilization methods.", rating:"4.0" },
   { id: "f14", name: "Karan", location: "chennai", status:"", description:"Family-operated vegetable farm with a focus on community-supported agriculture. Certified organic with strong emphasis on local food systems and sustainability.",rating:"4.5" },
 ];
-// Temporary selected quantities (not yet in cart)
-const selectedQty = {};  // key = product id, value = qty
 
-// Helpers
+// Temporary selected quantities (not yet in cart)
+const selectedQty = {}; // key = product id, value = qty
+
+// Safe parsing & normalization helpers
+function safeReadArray(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function toPositiveInt(value) {
+  let num = NaN;
+  if (typeof value === "number") {
+    num = value;
+  } else if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    num = Number(value.trim());
+  }
+  return Number.isInteger(num) && num >= 1 ? num : null;
+}
+
+function sanitizeCartItems(items) {
+  if (!Array.isArray(items)) return [];
+  const valid = [];
+  items.forEach(item => {
+    if (!item || typeof item !== "object" || typeof item.id !== "string") return;
+    const qty = toPositiveInt(item.qty);
+    if (qty === null) return;
+    valid.push({ id: item.id, qty });
+  });
+  return valid;
+}
+
+function findProduct(id) {
+  return products.find(pr => pr.id === id);
+}
+
+function calculateItemsTotal(items) {
+  let totalPaise = 0;
+  sanitizeCartItems(items).forEach(item => {
+    const product = findProduct(item.id);
+    if (!product) return;
+    totalPaise += Math.round(product.price * 100) * item.qty;
+  });
+  return totalPaise / 100;
+}
+
+function calculateOrderTotal(order) {
+  if (order && typeof order.total === "number" && Number.isFinite(order.total) && order.total >= 0) {
+    return Math.round(order.total * 100) / 100;
+  }
+  return calculateItemsTotal(order ? order.items : []);
+}
+
+function getPendingOrderIndex(orders) {
+  for (let i = orders.length - 1; i >= 0; i--) {
+    if (orders[i] && orders[i].status === "Pending") return i;
+  }
+  return -1;
+}
+
+function formatCurrency(amount) {
+  const safe = typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
+  return safe.toFixed(2);
+}
+
+function createQtyControls(labelPrefix, qtyValue, qtyId, onDecrease, onIncrease) {
+  const controls = document.createElement("div");
+  controls.className = "qty-controls";
+
+  const decBtn = document.createElement("button");
+  decBtn.type = "button";
+  decBtn.className = "qty-btn";
+  decBtn.textContent = "−";
+  decBtn.setAttribute("aria-label", `Decrease quantity for ${labelPrefix}`);
+  decBtn.addEventListener("click", onDecrease);
+
+  const qtySpan = document.createElement("span");
+  qtySpan.className = "qty";
+  qtySpan.id = qtyId;
+  qtySpan.textContent = String(qtyValue);
+
+  const incBtn = document.createElement("button");
+  incBtn.type = "button";
+  incBtn.className = "qty-btn";
+  incBtn.textContent = "+";
+  incBtn.setAttribute("aria-label", `Increase quantity for ${labelPrefix}`);
+  incBtn.addEventListener("click", onIncrease);
+
+  controls.appendChild(decBtn);
+  controls.appendChild(qtySpan);
+  controls.appendChild(incBtn);
+  return controls;
+}
+
+// Storage helpers
 function getCart() {
-  return JSON.parse(localStorage.getItem("cart") || "[]");
+  return sanitizeCartItems(safeReadArray("cart"));
 }
+
 function saveCart(cart) {
-  localStorage.setItem("cart", JSON.stringify(cart));
+  localStorage.setItem("cart", JSON.stringify(sanitizeCartItems(cart)));
 }
+
 function getOrders() {
-  return JSON.parse(localStorage.getItem("orders") || "[]");
+  return safeReadArray("orders")
+    .filter(o => o && typeof o === "object" && typeof o.id === "string" && typeof o.status === "string")
+    .map(o => {
+      const normalized = {
+        id: o.id,
+        items: sanitizeCartItems(o.items),
+        status: o.status,
+      };
+      if (typeof o.total === "number" && Number.isFinite(o.total) && o.total >= 0) {
+        normalized.total = Math.round(o.total * 100) / 100;
+      }
+      return normalized;
+    });
 }
+
 function saveOrders(orders) {
-  localStorage.setItem("orders", JSON.stringify(orders));
+  localStorage.setItem("orders", JSON.stringify(Array.isArray(orders) ? orders : []));
 }
 
 // Update cart count everywhere
 function updateCartCount() {
-  const cart = getCart();
-  const count = cart.reduce((sum, item) => sum + item.qty, 0);
-  document.querySelectorAll("#cart-count").forEach(el => el.textContent = count);
+  const count = getCart().reduce((sum, item) => {
+    return findProduct(item.id) ? sum + item.qty : sum;
+  }, 0);
+  document.querySelectorAll("#cart-count").forEach(el => {
+    el.textContent = String(count);
+  });
 }
 
 // Render products on Home page
@@ -76,29 +190,52 @@ function renderProducts() {
 
   if (!vegGrid || !fruitGrid || !otherGrid) return;
 
-  vegGrid.innerHTML = "";
-  fruitGrid.innerHTML = "";
-  otherGrid.innerHTML = "";
+  vegGrid.textContent = "";
+  fruitGrid.textContent = "";
+  otherGrid.textContent = "";
 
   products.forEach(p => {
-    // default qty = 1
     if (!selectedQty[p.id]) selectedQty[p.id] = 1;
 
     const el = document.createElement("div");
     el.className = "card product-card";
 
-    el.innerHTML = `
-      <img src="${p.image}" alt="${p.title}" class="product-img">
-      <h3>${p.title}</h3>
-      <div class="price">₹${p.price}</div>
-      <div class="small">by ${p.farmer}</div>
-      <div class="qty-controls">
-        <button class="qty-btn" onclick="adjustSelectedQty('${p.id}', -1)">−</button>
-        <span class="qty" id="qty-${p.id}">${selectedQty[p.id]}</span>
-        <button class="qty-btn" onclick="adjustSelectedQty('${p.id}', 1)">+</button>
-      </div>
-      <button class="btn primary" onclick="addSelectedToCart('${p.id}')">Add to Cart</button>
-    `;
+    const img = document.createElement("img");
+    img.src = p.image;
+    img.alt = p.title;
+    img.className = "product-img";
+
+    const title = document.createElement("h3");
+    title.textContent = p.title;
+
+    const price = document.createElement("div");
+    price.className = "price";
+    price.textContent = `₹${p.price}`;
+
+    const farmer = document.createElement("div");
+    farmer.className = "small";
+    farmer.textContent = `by ${p.farmer}`;
+
+    const controls = createQtyControls(
+      p.title,
+      selectedQty[p.id],
+      `qty-${p.id}`,
+      () => adjustSelectedQty(p.id, -1),
+      () => adjustSelectedQty(p.id, 1)
+    );
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn primary";
+    addBtn.textContent = "Add to Cart";
+    addBtn.addEventListener("click", () => addSelectedToCart(p.id));
+
+    el.appendChild(img);
+    el.appendChild(title);
+    el.appendChild(price);
+    el.appendChild(farmer);
+    el.appendChild(controls);
+    el.appendChild(addBtn);
 
     if (p.category === "vegetable") vegGrid.appendChild(el);
     else if (p.category === "fruit") fruitGrid.appendChild(el);
@@ -106,36 +243,51 @@ function renderProducts() {
   });
 }
 
-
-
-
 // Render farmers
 function renderFarmers() {
   const grid = document.getElementById("farmer-grid");
   if (!grid) return;
-  grid.innerHTML = "";
+  grid.textContent = "";
   farmers.forEach(f => {
     const el = document.createElement("div");
     el.className = "card";
-    el.innerHTML = `<h3>${f.name} <small id="small-font1">${f.status}  ⭐${f.rating}</small></h3><div>📍 ${f.location}</div><br><div>${f.description}</div>`;
+
+    const heading = document.createElement("h3");
+    heading.textContent = `${f.name} `;
+
+    const meta = document.createElement("small");
+    meta.className = "small-font1";
+    meta.textContent = `${f.status ? f.status + " " : ""}⭐${f.rating}`;
+    heading.appendChild(meta);
+
+    const location = document.createElement("div");
+    location.textContent = `📍 ${f.location}`;
+
+    const desc = document.createElement("p");
+    desc.className = "farmer-desc";
+    desc.textContent = f.description;
+
+    el.appendChild(heading);
+    el.appendChild(location);
+    el.appendChild(desc);
     grid.appendChild(el);
   });
 }
 
 // Add to cart
 function addToCart(id) {
-  let qtyField = document.getElementById(`qty-${id}`);
-  let qty = qtyField ? parseInt(qtyField.value) || 1 : 1;
+  if (!findProduct(id)) return;
+  const qtyField = document.getElementById(`qty-${id}`);
+  const rawQty = qtyField ? (qtyField.value !== undefined ? qtyField.value : qtyField.textContent) : "";
+  const qty = toPositiveInt(rawQty) || 1;
 
-  let cart = getCart();
-  let item = cart.find(i => i.id === id);
+  const cart = getCart();
+  const item = cart.find(i => i.id === id);
   if (item) item.qty += qty;
   else cart.push({ id, qty });
   saveCart(cart);
   updateCartCount();
-//   alert(`${qty} item(s) added to cart`);
 }
-
 
 // Render cart
 function renderCart() {
@@ -143,101 +295,120 @@ function renderCart() {
   const totalEl = document.getElementById("cart-total");
   if (!list || !totalEl) return;
 
-  let cart = getCart();
-  list.innerHTML = "";
+  const cart = getCart().filter(item => Boolean(findProduct(item.id)));
+  list.textContent = "";
   if (cart.length === 0) {
-    list.innerHTML = "<div>Your cart is empty.</div>";
+    const empty = document.createElement("div");
+    empty.textContent = "Your cart is empty.";
+    list.appendChild(empty);
     totalEl.textContent = "0.00";
     return;
   }
 
-  let total = 0;
+  let totalPaise = 0;
   cart.forEach(item => {
-    const p = products.find(pr => pr.id === item.id);
-    const lineTotal = p.price * item.qty;
-    total += lineTotal;
+    const p = findProduct(item.id);
+    const lineTotalPaise = Math.round(p.price * 100) * item.qty;
+    totalPaise += lineTotalPaise;
 
     const el = document.createElement("div");
     el.className = "cart-item";
-    el.innerHTML = `
-      <div class="cart-info">
-        <span class="title">${p.title}</span>
-        <div class="qty-controls">
-          <button class="qty-btn" onclick="changeCartQty('${item.id}', -1)">−</button>
-          <span class="qty" id="cart-qty-${item.id}">${item.qty}</span>
-          <button class="qty-btn" onclick="changeCartQty('${item.id}', 1)">+</button>
-        </div>
-        <span class="line-total">₹${lineTotal}</span>
-      </div>
-    `;
+
+    const info = document.createElement("div");
+    info.className = "cart-info";
+
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = p.title;
+
+    const controls = createQtyControls(
+      p.title,
+      item.qty,
+      `cart-qty-${item.id}`,
+      () => changeCartQty(item.id, -1),
+      () => changeCartQty(item.id, 1)
+    );
+
+    const lineTotalEl = document.createElement("span");
+    lineTotalEl.className = "line-total";
+    lineTotalEl.textContent = `₹${formatCurrency(lineTotalPaise / 100)}`;
+
+    info.appendChild(title);
+    info.appendChild(controls);
+    info.appendChild(lineTotalEl);
+    el.appendChild(info);
     list.appendChild(el);
   });
-  totalEl.textContent = total.toFixed(2);
+  totalEl.textContent = formatCurrency(totalPaise / 100);
 }
-// changing cart quantity
+
+// Changing cart quantity
 function changeCartQty(id, delta) {
+  if (typeof delta !== "number" || !Number.isFinite(delta)) return;
+  const step = Math.trunc(delta);
+  if (step === 0) return;
+
   let cart = getCart();
-  let item = cart.find(i => i.id === id);
+  const item = cart.find(i => i.id === id);
   if (!item) return;
 
-  item.qty += delta;
-
+  item.qty += step;
   if (item.qty <= 0) {
-    // Remove item from cart if qty drops to 0
     cart = cart.filter(i => i.id !== id);
   }
 
   saveCart(cart);
   updateCartCount();
-
-  // Update qty display in cart
-  const qtySpan = document.getElementById(`cart-qty-${id}`);
-  if (qtySpan) {
-    qtySpan.textContent = item.qty > 0 ? item.qty : 0;
-  }
-
-  // Refresh cart totals and items
   renderCart();
 }
 
-// adjusting selected quantity
+// Adjusting selected quantity
 function adjustSelectedQty(id, delta) {
-  selectedQty[id] = (selectedQty[id] || 0) + delta;  // start from 0, not 1
-  if (selectedQty[id] < 1) selectedQty[id] = 1;
+  if (!findProduct(id)) return;
+  if (typeof delta !== "number" || !Number.isFinite(delta)) return;
+  const step = Math.trunc(delta);
+  if (step === 0) return;
+
+  const current = toPositiveInt(selectedQty[id]) || 1;
+  selectedQty[id] = Math.max(1, current + step);
   const span = document.getElementById(`qty-${id}`);
-  if (span) span.textContent = selectedQty[id];
+  if (span) span.textContent = String(selectedQty[id]);
 }
 
-//adding selected quantity to cart
+// Adding selected quantity to cart
 function addSelectedToCart(id) {
-  const qty = selectedQty[id] || 1;
-  let cart = getCart();
-  let item = cart.find(i => i.id === id);
+  if (!findProduct(id)) return;
+  const qty = toPositiveInt(selectedQty[id]) || 1;
+  const cart = getCart();
+  const item = cart.find(i => i.id === id);
   if (item) item.qty += qty;
   else cart.push({ id, qty });
   saveCart(cart);
   updateCartCount();
-  //alert(`${qty} item(s) added to cart`);
 }
 
-// remove from cart
+// Remove from cart
 function removeFromCart(id) {
-  let cart = getCart();
-  cart = cart.filter(item => item.id !== id);
+  const cart = getCart().filter(item => item.id !== id);
   saveCart(cart);
   updateCartCount();
   renderCart();
 }
 
-// change quantity
+// Change quantity
 function changeQty(id, delta) {
-  let cart = getCart();
-  let item = cart.find(i => i.id === id);
+  if (typeof delta !== "number" || !Number.isFinite(delta)) return;
+  const step = Math.trunc(delta);
+  if (step === 0) return;
 
-  if (!item && delta > 0) {
-    cart.push({ id, qty: delta });
+  let cart = getCart();
+  const item = cart.find(i => i.id === id);
+
+  if (!item && step > 0) {
+    if (!findProduct(id)) return;
+    cart.push({ id, qty: step });
   } else if (item) {
-    item.qty += delta;
+    item.qty += step;
     if (item.qty <= 0) {
       cart = cart.filter(i => i.id !== id);
     }
@@ -245,87 +416,122 @@ function changeQty(id, delta) {
 
   saveCart(cart);
   updateCartCount();
-  
+
   // Update qty display in product grid if present
-  let qtySpan = document.getElementById(`qty-${id}`);
+  const qtySpan = document.getElementById(`qty-${id}`);
   if (qtySpan) {
-    let updatedItem = cart.find(i => i.id === id);
-    qtySpan.textContent = updatedItem ? updatedItem.qty : 0;
+    const updatedItem = cart.find(i => i.id === id);
+    const displayQty = updatedItem ? updatedItem.qty : 1;
+    selectedQty[id] = displayQty;
+    qtySpan.textContent = String(displayQty);
   }
 
-  // Refresh cart page if we’re on it
+  // Refresh cart page if we're on it
   if (document.getElementById("cart-items")) {
     renderCart();
   }
 }
- renderCart();
 
-
-// Checkout (mock → saves order + clears cart)
-// Checkout (mock → saves order + clears cart)
+// Checkout (mock -> saves order with total + clears cart)
 function setupCheckout() {
   const btn = document.getElementById("checkout-btn");
   if (!btn) return;
   btn.addEventListener("click", () => {
-    const cart = getCart();
-    if (cart.length === 0) { 
-      alert("Cart is empty"); 
-      return; 
+    const validCart = getCart().filter(item => Boolean(findProduct(item.id)));
+    if (validCart.length === 0) {
+      alert("Cart is empty");
+      return;
     }
 
-    let orders = getOrders();
+    const total = calculateItemsTotal(validCart);
+    const orders = getOrders();
     orders.push({
-      id: typeof crypto !== "undefined" && crypto.randomUUID
+      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : "ORD-" + Date.now(),
-      items: cart,
-      status: "Pending"
+      items: validCart,
+      total,
+      status: "Pending",
     });
     saveOrders(orders);
     saveCart([]);
     updateCartCount();
 
-    // Instead of delivery.html → go to payment.html
     window.location.href = "payment.html";
   });
 }
-
 
 // Render delivery status
 function renderOrders() {
   const list = document.getElementById("order-list");
   if (!list) return;
-  let orders = getOrders();
+  const orders = getOrders();
 
+  list.textContent = "";
   if (orders.length === 0) {
-    list.innerHTML = "<div>No orders yet.</div>";
+    const empty = document.createElement("div");
+    empty.textContent = "No orders yet.";
+    list.appendChild(empty);
     return;
   }
 
-  list.innerHTML = "";
   orders.forEach(order => {
     const el = document.createElement("div");
     el.className = "card";
-    el.innerHTML = `
-      <h3>Order ${order.id}</h3>
-      <p>Status: <strong>${order.status}</strong></p>
-      <p>Items: ${order.items.map(i => {
-        const p = products.find(pr => pr.id === i.id);
-        return `${p.title} × ${i.qty}`;
-      }).join(", ")}</p>
-      ${order.status === "Pending" || order.status === "Paid" ? 
-    `<div id="cancellation-statement">ⓘ (Cancellation only allowed upto 4hr after payment)</div><div class="right-align"><button class="btn secondary small" onclick="cancelOrder('${order.id}')">Cancel Order</button></div>` 
-    : ""}
 
-    `;
+    const heading = document.createElement("h3");
+    heading.textContent = `Order ${order.id}`;
+
+    const statusLine = document.createElement("p");
+    statusLine.textContent = "Status: ";
+    const statusStrong = document.createElement("strong");
+    statusStrong.textContent = order.status;
+    statusLine.appendChild(statusStrong);
+
+    const itemsLine = document.createElement("p");
+    const itemsText = order.items.map(i => {
+      const p = findProduct(i.id);
+      const label = p ? p.title : `Unknown item (${i.id})`;
+      return `${label} × ${i.qty}`;
+    }).join(", ");
+    itemsLine.textContent = `Items: ${itemsText || "None"}`;
+
+    const totalLine = document.createElement("p");
+    totalLine.textContent = `Total: ₹${formatCurrency(calculateOrderTotal(order))}`;
+
+    el.appendChild(heading);
+    el.appendChild(statusLine);
+    el.appendChild(itemsLine);
+    el.appendChild(totalLine);
+
+    if (order.status === "Pending" || order.status === "Paid") {
+      const note = document.createElement("div");
+      note.className = "cancellation-statement";
+      note.textContent = "ⓘ (Cancellation only allowed upto 4hr after payment)";
+
+      const actions = document.createElement("div");
+      actions.className = "right-align";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn secondary small";
+      cancelBtn.textContent = "Cancel Order";
+      cancelBtn.addEventListener("click", () => cancelOrder(order.id));
+
+      actions.appendChild(cancelBtn);
+      el.appendChild(note);
+      el.appendChild(actions);
+    }
+
     list.appendChild(el);
   });
 }
 
-//cancellation of orders
+// Cancellation of orders
 function cancelOrder(orderId) {
-  let orders = getOrders();
-  let order = orders.find(o => o.id === orderId);
+  if (typeof orderId !== "string") return;
+  const orders = getOrders();
+  const order = orders.find(o => o.id === orderId);
 
   if (!order) return;
 
@@ -341,55 +547,30 @@ function cancelOrder(orderId) {
   alert(`Order ${orderId} has been cancelled. You will be refunded the full amount within 24 hours.`);
 }
 
-// to clear up the delivery history:
+// Clear up delivery history
 function clearDeliveredOrders() {
   let orders = getOrders();
   const before = orders.length;
-  // Keep only non-delivered orders
+  // Keep only non-delivered / non-cancelled orders
   orders = orders.filter(o => o.status !== "Delivered" && o.status !== "Cancelled");
   saveOrders(orders);
   renderOrders();
   alert(`Removed ${before - orders.length} delivered/cancelled order(s) from history.`);
 }
 
-
-
-// cart total calc:
-// function loadCartTotal() {
-//   const cart = JSON.parse(localStorage.getItem("cart") || "[]");
-//   let total = 0;
-
-//   cart.forEach(item => {
-//     if (item.price) {
-//       // Case A: price is already in cart
-//       total += item.price * item.qty;
-//     } else {
-//       // Case B: fallback to products lookup
-//       const products = JSON.parse(localStorage.getItem("products") || "[]");
-//       const product = products.find(p => p.id === item.id);
-//       if (product) total += product.price * item.qty;
-//     }
-//   });
-//
-//   document.getElementById("cart-total").textContent = "₹" + total;
-//   return total;
-// }
-
-
-
-
-// //to return no orders when its cancelled
-// orders = orders.filter(o => o.id !== orderId);
-// saveOrders(orders);
-
-
-
 // Run relevant renderers per page
-document.addEventListener("DOMContentLoaded", () => {
-  updateCartCount();
-  renderProducts();
-  renderFarmers();
-  renderCart();
-  setupCheckout();
-  renderOrders();
-});
+if (typeof document !== "undefined") {
+  document.addEventListener("DOMContentLoaded", () => {
+    updateCartCount();
+    renderProducts();
+    renderFarmers();
+    renderCart();
+    setupCheckout();
+    renderOrders();
+
+    const clearBtn = document.getElementById("clear-orders-btn");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", clearDeliveredOrders);
+    }
+  });
+}

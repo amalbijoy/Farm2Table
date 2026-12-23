@@ -1,31 +1,48 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>Farmer Login</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Farmer Login - Farm2Table</title>
   <style>
+    * { box-sizing: border-box; }
     body {
       font-family: Arial, sans-serif;
       background: #f3f4f6;
       display: flex;
       justify-content: center;
       align-items: center;
-      height: 100vh;
+      min-height: 100vh;
       margin: 0;
+      padding: 1rem;
     }
     .login-box {
       background: #fff;
       padding: 2rem;
       border-radius: 12px;
       box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
-      width: 300px;
+      width: 100%;
+      max-width: 340px;
+    }
+    .login-box h1 {
+      margin-top: 0;
+      font-size: 1.5rem;
+    }
+    .field {
+      margin-bottom: 12px;
+    }
+    .field label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 4px;
+      font-size: 14px;
     }
     .login-box input {
       width: 100%;
       padding: 10px;
-      margin: 8px 0;
-      border: 1px solid #ccc;
+      border: 1px solid #767676;
       border-radius: 8px;
+      font-size: 14px;
     }
     .login-box button {
       width: 100%;
@@ -36,32 +53,87 @@
       border-radius: 8px;
       cursor: pointer;
       font-size: 16px;
+      margin-top: 8px;
+    }
+    .login-box button:hover {
+      background: #4338ca;
+    }
+    :where(a, button, input):focus-visible {
+      outline: 3px solid #4f46e5;
+      outline-offset: 2px;
+    }
+    #error {
+      color: #b91c1c;
+      font-size: 14px;
+      min-height: 1.2em;
+      margin: 12px 0 0;
+    }
+    .back-link {
+      display: inline-block;
       margin-top: 12px;
+      color: #4f46e5;
+      font-size: 14px;
     }
   </style>
 </head>
 <body>
-  <div class="login-box">
-    <h2>Farmer Login</h2>
-    <input type="text" id="username" placeholder="Username" required>
-    <input type="password" id="password" placeholder="Password" required>
-    <button onclick="login()">Sign In</button>
-    <p id="error" style="color:red; font-size:14px;"></p>
-  </div>
+  <main class="login-box">
+    <h1>Farmer Login</h1>
+    <form id="login-form">
+      <div class="field">
+        <label for="username">Username</label>
+        <input type="text" id="username" name="username" autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input type="password" id="password" name="password" autocomplete="current-password" required>
+      </div>
+      <button type="submit">Sign In</button>
+      <p id="error" role="alert"></p>
+    </form>
+    <a href="farmers.html" class="back-link">← Back to Farmers</a>
+  </main>
 
   <script>
     function login() {
-      const user = document.getElementById("username").value;
-      const pass = document.getElementById("password").value;
+      const userInput = document.getElementById("username");
+      const passInput = document.getElementById("password");
+      const errorEl = document.getElementById("error");
+      const user = userInput.value.trim();
+      const pass = passInput.value;
+
+      if (!user || !pass) {
+        errorEl.textContent = "Please enter both username and password.";
+        userInput.setAttribute("aria-invalid", user ? "false" : "true");
+        passInput.setAttribute("aria-invalid", pass ? "false" : "true");
+        return false;
+      }
 
       if (user === "farmer" && pass === "farmer") {
-        // 🚀 redirect to farmer dashboard
+        errorEl.textContent = "";
+        userInput.removeAttribute("aria-invalid");
+        passInput.removeAttribute("aria-invalid");
         window.location.href = "farmerdashboard.html";
-      } else {
-        // ❌ wrong creds
-        document.getElementById("error").textContent = "Invalid username or password.";
+        return true;
       }
+
+      errorEl.textContent = "Invalid username or password.";
+      userInput.setAttribute("aria-invalid", "true");
+      passInput.setAttribute("aria-invalid", "true");
+      return false;
     }
+
+    document.getElementById("login-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      login();
+    });
+
+    ["username", "password"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", () => {
+        document.getElementById(id).removeAttribute("aria-invalid");
+        document.getElementById("error").textContent = "";
+      });
+    });
   </script>
 </body>
 </html>
