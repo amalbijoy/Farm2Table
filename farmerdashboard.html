@@ -1,10 +1,12 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>Dashboard</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Farmer Dashboard - Farm2Table</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
+    * { box-sizing: border-box; }
     body {
       font-family: Arial, sans-serif;
       margin: 0;
@@ -24,6 +26,8 @@
       grid-template-columns: 1fr 1fr;
       gap: 2rem;
       padding: 2rem;
+      max-width: 1200px;
+      margin: 0 auto;
     }
 
     .card {
@@ -33,14 +37,21 @@
       padding: 1.5rem;
     }
 
-    .card h3 {
+    .chart-card {
+      grid-column: span 2;
+    }
+
+    .card h2 {
+      margin-top: 0;
       margin-bottom: 1rem;
+      font-size: 1.17rem;
       color: #4f46e5;
     }
 
     .produce-list {
       list-style: none;
       padding: 0;
+      margin: 0;
     }
 
     .produce-item {
@@ -51,6 +62,8 @@
       padding: 8px;
       border: 1px solid #ddd;
       border-radius: 6px;
+      gap: 0.5rem;
+      flex-wrap: wrap;
     }
 
     .produce-controls {
@@ -63,6 +76,8 @@
       background: #4f46e5;
       color: white;
       border: none;
+      min-width: 36px;
+      min-height: 36px;
       padding: 4px 10px;
       border-radius: 6px;
       cursor: pointer;
@@ -95,11 +110,31 @@
       background: darkgreen;
     }
 
+    :where(a, button):focus-visible {
+      outline: 3px solid #4f46e5;
+      outline-offset: 2px;
+    }
+
+    .chart-fallback {
+      color: #555;
+      font-size: 0.95rem;
+    }
+
     footer {
       text-align: center;
       padding: 1rem;
       background: #e5e7eb;
       margin-top: 2rem;
+    }
+
+    @media (max-width: 700px) {
+      .container {
+        grid-template-columns: 1fr;
+        padding: 1rem;
+      }
+      .chart-card {
+        grid-column: auto;
+      }
     }
   </style>
 </head>
@@ -111,47 +146,52 @@
   <main class="container">
     <!-- Produce Stock -->
     <div class="card">
-      <h3>Produce Stock</h3>
+      <h2>Produce Stock</h2>
       <ul class="produce-list" id="produce-list">
         <li class="produce-item" data-item="Tomatoes 🍅">
           <span>Tomatoes 🍅</span>
           <div class="produce-controls">
-            <button class="decrease">-</button>
+            <button type="button" class="decrease" aria-label="Decrease Tomatoes stock">-</button>
             <span class="quantity">120</span> kg
-            <button class="increase">+</button>
+            <button type="button" class="increase" aria-label="Increase Tomatoes stock">+</button>
           </div>
         </li>
         <li class="produce-item" data-item="Potatoes 🥔">
           <span>Potatoes 🥔</span>
           <div class="produce-controls">
-            <button class="decrease">-</button>
+            <button type="button" class="decrease" aria-label="Decrease Potatoes stock">-</button>
             <span class="quantity">200</span> kg
-            <button class="increase">+</button>
+            <button type="button" class="increase" aria-label="Increase Potatoes stock">+</button>
           </div>
         </li>
         <li class="produce-item" data-item="Carrots 🥕">
           <span>Carrots 🥕</span>
           <div class="produce-controls">
-            <button class="decrease">-</button>
+            <button type="button" class="decrease" aria-label="Decrease Carrots stock">-</button>
             <span class="quantity">90</span> kg
-            <button class="increase">+</button>
+            <button type="button" class="increase" aria-label="Increase Carrots stock">+</button>
           </div>
         </li>
       </ul>
-      <button class="save-btn" onclick="saveStock()">Save Stock</button>
+      <button type="button" id="save-stock-btn" class="save-btn">Save Stock</button>
     </div>
 
     <!-- Weekly Profit -->
     <div class="card">
-      <h3>Weekly Profit</h3>
+      <h2>Weekly Profit</h2>
       <p style="font-size: 1.5rem; font-weight: bold;">₹22,450</p>
       <p style="color: green;">▲ Up 12% from last week</p>
     </div>
 
     <!-- Profit Analysis -->
-    <div class="card" style="grid-column: span 2;">
-      <h3>Profit Analysis (Last 7 Days)</h3>
-      <canvas id="profitChart"></canvas>
+    <div class="card chart-card">
+      <h2>Profit Analysis (Last 7 Days)</h2>
+      <canvas id="profitChart" role="img" aria-label="Line chart of daily profit for the last 7 days: Mon ₹320, Tue ₹450, Wed ₹390, Thu ₹520, Fri ₹610, Sat ₹700, Sun ₹460">
+        Daily profit (₹): Mon 320, Tue 450, Wed 390, Thu 520, Fri 610, Sat 700, Sun 460.
+      </canvas>
+      <p id="chart-fallback" class="chart-fallback" hidden>
+        Chart unavailable offline. Daily profit (₹): Mon 320, Tue 450, Wed 390, Thu 520, Fri 610, Sat 700, Sun 460.
+      </p>
     </div>
   </main>
 
@@ -161,38 +201,70 @@
 
   <script>
     // ---- Stock update logic ----
-    let holdInterval;
+    let holdTimeout = null;
+    let holdInterval = null;
+
+    function stopHold() {
+      if (holdTimeout !== null) {
+        clearTimeout(holdTimeout);
+        holdTimeout = null;
+      }
+      if (holdInterval !== null) {
+        clearInterval(holdInterval);
+        holdInterval = null;
+      }
+    }
 
     function changeStock(button, change) {
       const quantitySpan = button.parentElement.querySelector(".quantity");
-      let current = parseInt(quantitySpan.textContent);
-      current = Math.max(0, current + change); // don't go below 0
-      quantitySpan.textContent = current;
+      let current = Number.parseInt(quantitySpan.textContent, 10);
+      if (!Number.isFinite(current)) current = 0;
+      current = Math.max(0, current + change);
+      quantitySpan.textContent = String(current);
     }
 
     function attachHoldEvents(button, change) {
-      // Single click
-      button.addEventListener("click", () => changeStock(button, change));
+      let didRepeat = false;
 
-      // Hold press
-      button.addEventListener("mousedown", () => {
-        holdInterval = setInterval(() => changeStock(button, change), 100);
+      button.addEventListener("click", () => {
+        if (didRepeat) {
+          didRepeat = false;
+          return;
+        }
+        changeStock(button, change);
       });
 
-      // Release mouse / finger
-      ["mouseup", "mouseleave", "touchend"].forEach(evt =>
-        button.addEventListener(evt, () => clearInterval(holdInterval))
-      );
+      button.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        stopHold();
+        didRepeat = false;
+        holdTimeout = setTimeout(() => {
+          didRepeat = true;
+          holdInterval = setInterval(() => changeStock(button, change), 100);
+        }, 350);
+      });
+
+      button.addEventListener("pointerup", stopHold);
+      ["pointerleave", "pointercancel"].forEach((evt) => {
+        button.addEventListener(evt, () => {
+          stopHold();
+          didRepeat = false;
+        });
+      });
+      window.addEventListener("blur", () => {
+        stopHold();
+        didRepeat = false;
+      });
     }
 
     // Save stock into localStorage
     function saveStock() {
       const items = document.querySelectorAll(".produce-item");
       const stockData = {};
-      items.forEach(item => {
+      items.forEach((item) => {
         const name = item.getAttribute("data-item");
-        const qty = item.querySelector(".quantity").textContent;
-        stockData[name] = qty + " kg";
+        const qty = Number.parseInt(item.querySelector(".quantity").textContent, 10);
+        stockData[name] = `${Number.isFinite(qty) && qty >= 0 ? qty : 0} kg`;
       });
       localStorage.setItem("produceStock", JSON.stringify(stockData));
       alert("Stock saved successfully!");
@@ -201,44 +273,62 @@
     // Load stock on page load
     function loadStock() {
       const savedData = localStorage.getItem("produceStock");
-      if (savedData) {
+      if (!savedData) return;
+      try {
         const stockData = JSON.parse(savedData);
-        document.querySelectorAll(".produce-item").forEach(item => {
+        if (!stockData || typeof stockData !== "object" || Array.isArray(stockData)) return;
+        document.querySelectorAll(".produce-item").forEach((item) => {
           const name = item.getAttribute("data-item");
-          if (stockData[name]) {
-            item.querySelector(".quantity").textContent = parseInt(stockData[name]);
+          if (stockData[name] === undefined) return;
+          const parsed = Number.parseInt(stockData[name], 10);
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            item.querySelector(".quantity").textContent = String(parsed);
           }
         });
+      } catch {
+        // Ignore corrupted localStorage data
       }
     }
 
-    // Initialize buttons and stock
-    document.addEventListener("DOMContentLoaded", () => {
-      document.querySelectorAll(".increase").forEach(btn => attachHoldEvents(btn, 1));
-      document.querySelectorAll(".decrease").forEach(btn => attachHoldEvents(btn, -1));
-      loadStock();
-    });
-
     // ---- Profit Chart ----
-    const ctx = document.getElementById('profitChart').getContext('2d');
-    new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
-        datasets: [{
-          label: 'Daily Profit (₹)',
-          data: [320, 450, 390, 520, 610, 700, 460],
-          borderColor: '#4f46e5',
-          backgroundColor: 'rgba(79,70,229,0.2)',
-          tension: 0.3,
-          fill: true,
-        }]
-      },
-      options: {
-        responsive: true,
-        plugins: { legend: { display: true } },
-        scales: { y: { beginAtZero: true } }
+    function initProfitChart() {
+      const canvas = document.getElementById("profitChart");
+      const fallback = document.getElementById("chart-fallback");
+      if (typeof Chart === "undefined") {
+        if (canvas) canvas.hidden = true;
+        if (fallback) fallback.hidden = false;
+        return;
       }
+
+      const ctx = canvas.getContext("2d");
+      new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+          datasets: [{
+            label: "Daily Profit (₹)",
+            data: [320, 450, 390, 520, 610, 700, 460],
+            borderColor: "#4f46e5",
+            backgroundColor: "rgba(79,70,229,0.2)",
+            tension: 0.3,
+            fill: true,
+          }],
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { display: true } },
+          scales: { y: { beginAtZero: true } },
+        },
+      });
+    }
+
+    // Initialize buttons, stock, and chart
+    document.addEventListener("DOMContentLoaded", () => {
+      document.querySelectorAll(".increase").forEach((btn) => attachHoldEvents(btn, 1));
+      document.querySelectorAll(".decrease").forEach((btn) => attachHoldEvents(btn, -1));
+      document.getElementById("save-stock-btn").addEventListener("click", saveStock);
+      loadStock();
+      initProfitChart();
     });
   </script>
 </body>

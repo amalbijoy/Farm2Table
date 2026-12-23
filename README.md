@@ -20,13 +20,17 @@ The implementation is intentionally client-side. Product and farmer records are 
 - Responsive HTML/CSS/JavaScript interface
 - Order IDs generated with `crypto.randomUUID()` when available, with a timestamp fallback
 
-## Data validation
+## Data validation and tests
 
-A small Node.js consistency check verifies that product and farmer IDs are unique:
+Run the syntax, data-consistency, and automated frontend checks with Node.js:
 
 ```bash
+node --check app.js
 node tests/validate_data.mjs
+node --test tests/app.test.mjs
 ```
+
+The checks verify that product and farmer IDs are unique, local asset and image references exist, HTML pages include baseline viewport/accessibility markup, cart and checkout totals stay accurate, `localStorage` corruption and order rendering stay safe against crashes/XSS, payment updates only pending orders, and the farmer dashboard handles offline chart loading and stock updates cleanly.
 
 The product catalogue currently uses unique IDs, including separate IDs for Apples and Watermelon.
 
@@ -35,7 +39,7 @@ The product catalogue currently uses unique IDs, including separate IDs for Appl
 Serve the repository with a simple static server:
 
 ```bash
-python -m http.server 8000
+python3 -m http.server 8000
 ```
 
 Then open:
@@ -52,7 +56,7 @@ Checkout does not process real payments, and order state is stored only in the b
 
 ## Development
 
-GitHub Actions runs the lightweight data-validation check.
+GitHub Actions runs `node --check app.js`, `node tests/validate_data.mjs`, and `node --test tests/app.test.mjs`.
 
 ## Roadmap
 

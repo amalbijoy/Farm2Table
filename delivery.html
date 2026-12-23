@@ -2,47 +2,48 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Delivery Status - Farm2Table</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="header">
     <div class="container header-row">
+      <div class="brand">
         <a href="index.html" class="no-underline">
-      <h1 class="logo">Farm2Table 🥗</h1>
+          <h1 class="logo">Farm2Table 🥗</h1>
         </a>
-        <br>
-        <sub id="tagline"><b>Connecting Farmers and Consumers, Fairly and Freshly.</b></sub>
-<nav class="nav">
-  <a href="index.html" class="navbar-button">
-    <div class="nav-item">
-      <img src="images/homeicon.png" width="30" height="30" id="home_image">
-      <span class="icon_text">Home</span>
-    </div>
-  </a>
+        <p id="tagline">Connecting Farmers and Consumers, Fairly and Freshly.</p>
+      </div>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html" class="navbar-button">
+          <div class="nav-item">
+            <img src="images/homeicon.png" alt="" width="30" height="30" id="home_image">
+            <span class="icon_text">Home</span>
+          </div>
+        </a>
 
-  <a href="farmers.html" class="navbar-button">
-    <div class="nav-item">
-      <img src="images/farmer.png" width="30" height="30" id="farmer_image">
-      <span class="icon_text">Farmers</span>
-    </div>
-  </a>
+        <a href="farmers.html" class="navbar-button">
+          <div class="nav-item">
+            <img src="images/farmer.png" alt="" width="30" height="30" id="farmer_image">
+            <span class="icon_text">Farmers</span>
+          </div>
+        </a>
 
-  <a href="cart.html" class="navbar-button">
-    <div class="nav-item">
-      <img src="images/cart.png" width="30" height="30" id="cart_image">
-      <span class="icon_text">Cart (<span id="cart-count">0</span>)</span>
-    </div>
-  </a>
+        <a href="cart.html" class="navbar-button">
+          <div class="nav-item">
+            <img src="images/cart.png" alt="" width="30" height="30" id="cart_image">
+            <span class="icon_text">Cart (<span id="cart-count">0</span>)</span>
+          </div>
+        </a>
 
-  <a href="delivery.html" class="navbar-button">
-    <div class="nav-item">
-      <img src="images/Delivery.png" width="35" height="35" id="delivery_image">
-      <span class="icon_text">Delivery</span>
-    </div>
-  </a>
-</nav>
-
+        <a href="delivery.html" class="navbar-button" aria-current="page">
+          <div class="nav-item">
+            <img src="images/Delivery.png" alt="" width="35" height="35" id="delivery_image">
+            <span class="icon_text">Delivery</span>
+          </div>
+        </a>
+      </nav>
     </div>
   </header>
 
@@ -50,10 +51,9 @@
     <h2>Your Orders: </h2>
     <div id="order-list"></div>
     <div style="text-align:center; margin: 2rem 0;">
-  <button class="btn danger" onclick="clearDeliveredOrders()">Clear Delivered/Cancelled Orders</button>
-</div>
-<div class="potential ads"> ads here </div>
-
+      <button type="button" id="clear-orders-btn" class="btn danger">Clear Delivered/Cancelled Orders</button>
+    </div>
+    <div class="potential ads"> ads here </div>
   </main>
 
   <footer class="footer">

@@ -12,5 +12,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Check JavaScript syntax
+        run: node --check app.js
       - name: Validate demo identifiers
         run: node tests/validate_data.mjs
+      - name: Run frontend unit and markup checks
+        run: node --test tests/app.test.mjs
