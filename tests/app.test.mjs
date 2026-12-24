@@ -737,6 +737,146 @@ test("setupCheckout assigns unique order IDs and navigates with orderId query pa
   );
 });
 
+test("demo data has unique product/farmer IDs, unique farmer names, and valid product-farmer references", () => {
+  const farmerGrid = new FakeElement("div", "farmer-grid");
+  const { context } = loadAppContext({
+    elements: { "farmer-grid": farmerGrid },
+  });
+
+  const { products, farmers } = vm.runInContext("({ products, farmers })", context);
+
+  assert.ok(Array.isArray(products) && products.length > 0);
+  assert.ok(Array.isArray(farmers) && farmers.length > 0);
+
+  const allIds = [...products, ...farmers].map((r) => r.id);
+  assert.equal(new Set(allIds).size, allIds.length, "All product and farmer IDs must be unique");
+
+  const farmerNames = farmers.map((f) => f.name.trim());
+  assert.ok(farmerNames.every((name) => name.length > 0), "Every farmer must have a non-empty name");
+  const normalizedNames = farmerNames.map((name) => name.toLowerCase());
+  assert.equal(
+    new Set(normalizedNames).size,
+    normalizedNames.length,
+    "Farmer names must be unique across all farmers records"
+  );
+
+  const f1 = farmers.find((f) => f.id === "f1");
+  const f11 = farmers.find((f) => f.id === "f11");
+  assert.equal(f1.name, "Ravi Kumar");
+  assert.notEqual(f11.name, f1.name);
+
+  const farmerNameSet = new Set(farmerNames);
+  for (const product of products) {
+    assert.ok(
+      farmerNameSet.has(product.farmer),
+      `Product ${product.id} references unknown farmer "${product.farmer}"`
+    );
+  }
+
+  vm.runInContext("renderFarmers()", context);
+  assert.equal(farmerGrid.children.length, farmers.length);
+});
+
+test("farmerdashboard.html pins Chart.js CDN URL with SHA-384 SRI and anonymous CORS", () => {
+  const dashboardHtml = readFileSync("farmerdashboard.html", "utf8");
+  const chartTagMatch = dashboardHtml.match(/<script\b[^>]*chart\.js[^>]*>\s*<\/script>/i);
+  assert.ok(chartTagMatch, "farmerdashboard.html must contain a Chart.js <script> tag");
+
+  const chartTag = chartTagMatch[0];
+  const srcMatch = chartTag.match(/\bsrc="([^"]+)"/i);
+  const integrityMatch = chartTag.match(/\bintegrity="([^"]+)"/i);
+  const crossoriginMatch = chartTag.match(/\bcrossorigin="([^"]+)"/i);
+  const referrerPolicyMatch = chartTag.match(/\breferrerpolicy="([^"]+)"/i);
+
+  assert.ok(srcMatch, "Chart.js <script> must have a src attribute");
+  assert.match(
+    srcMatch[1],
+    /^https:\/\/cdn\.jsdelivr\.net\/npm\/chart\.js@\d+\.\d+\.\d+\/dist\/chart\.umd\.min\.js$/,
+    `Chart.js src must be version-pinned: ${srcMatch[1]}`
+  );
+  assert.ok(integrityMatch, "Chart.js <script> must have an integrity attribute");
+  assert.match(
+    integrityMatch[1],
+    /^sha384-[A-Za-z0-9+/]{64}$/,
+    `Chart.js integrity must be a valid sha384 digest: ${integrityMatch[1]}`
+  );
+  assert.equal(crossoriginMatch && crossoriginMatch[1], "anonymous");
+  assert.equal(referrerPolicyMatch && referrerPolicyMatch[1], "no-referrer");
+
+  for (const file of htmlFiles) {
+    const html = readFileSync(file, "utf8");
+    for (const match of html.matchAll(/<script\b[^>]*\bsrc="https?:\/\/[^"]+"[^>]*>/gi)) {
+      const tag = match[0];
+      assert.match(tag, /\bintegrity="sha384-[A-Za-z0-9+/]{64}"/i, `${file} external script missing sha384 integrity`);
+      assert.match(tag, /\bcrossorigin="anonymous"/i, `${file} external script missing crossorigin="anonymous"`);
+    }
+  }
+});
+
+test("farmerdashboard.html Weekly Profit dynamically matches the 7-day sales array", () => {
+  const dashboardHtml = readFileSync("farmerdashboard.html", "utf8");
+  const staticProfitMatch = dashboardHtml.match(/<p\b[^>]*\bid="weekly-profit"[^>]*>([^<]+)<\/p>/i);
+  assert.ok(staticProfitMatch, 'farmerdashboard.html must include <p id="weekly-profit">');
+
+  const weeklyProfitEl = new FakeElement("p", "weekly-profit");
+  weeklyProfitEl.textContent = "₹99,999";
+  const canvas = new FakeElement("canvas", "profitChart");
+  const fallback = new FakeElement("p", "chart-fallback");
+  fallback.hidden = false;
+  const saveBtn = new FakeElement("button", "save-stock-btn");
+
+  const chartConfigs = [];
+  function MockChart(_ctx, config) {
+    chartConfigs.push(config);
+  }
+
+  const localStorage = createStorage();
+  const { document, window: win } = createDom({
+    "weekly-profit": weeklyProfitEl,
+    profitChart: canvas,
+    "chart-fallback": fallback,
+    "save-stock-btn": saveBtn,
+  });
+
+  const context = vm.createContext({
+    console,
+    localStorage,
+    document,
+    window: win,
+    Chart: MockChart,
+    alert() {},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  });
+
+  const script = extractInlineScript("farmerdashboard.html");
+  vm.runInContext(script, context, { filename: "farmerdashboard.html" });
+  document.dispatch("DOMContentLoaded");
+
+  assert.equal(chartConfigs.length, 1);
+  const chartLabels = chartConfigs[0].data.labels;
+  const chartData = chartConfigs[0].data.datasets[0].data;
+  assert.equal(chartLabels.length, 7);
+  assert.equal(chartData.length, 7);
+
+  const expectedSum = chartData.reduce((sum, val) => sum + val, 0);
+  const expectedFormatted = `₹${expectedSum.toLocaleString("en-IN")}`;
+
+  assert.equal(expectedSum, 3450);
+  assert.equal(staticProfitMatch[1].trim(), expectedFormatted);
+  assert.equal(weeklyProfitEl.textContent, expectedFormatted);
+  assert.equal(canvas.hidden, false);
+  assert.equal(fallback.hidden, true);
+
+  // Confirm dynamic recomputation for custom 7-day values
+  const customTotal = vm.runInContext("renderWeeklyProfit([100, 200, 300, 400, 500, 600, 700])", context);
+  assert.equal(customTotal, 2800);
+  assert.equal(weeklyProfitEl.textContent, "₹2,800");
+  assert.equal(vm.runInContext("calculateWeeklyProfit([10, NaN, null, 20])", context), 30);
+});
+
 test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and click updates safely", () => {
   const item = new FakeElement("li");
   item.className = "produce-item";
@@ -754,6 +894,8 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
   controls.appendChild(incBtn);
   item.appendChild(controls);
 
+  const weeklyProfitEl = new FakeElement("p", "weekly-profit");
+  weeklyProfitEl.textContent = "₹0";
   const canvas = new FakeElement("canvas", "profitChart");
   const fallback = new FakeElement("p", "chart-fallback");
   fallback.hidden = true;
@@ -762,6 +904,7 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
   const localStorage = createStorage({ produceStock: "{corrupt" });
   const { document, window: win } = createDom({
     "produce-list": item,
+    "weekly-profit": weeklyProfitEl,
     profitChart: canvas,
     "chart-fallback": fallback,
     "save-stock-btn": saveBtn,
@@ -785,8 +928,10 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
   document.dispatch("DOMContentLoaded");
 
   assert.equal(qtySpan.textContent, "120");
+  assert.equal(weeklyProfitEl.textContent, "₹3,450");
   assert.equal(canvas.hidden, true);
   assert.equal(fallback.hidden, false);
+  assert.match(fallback.textContent, /Mon 320.*Sun 460/);
 
   localStorage.setItem("produceStock", JSON.stringify({ "Tomatoes 🍅": "not-a-number" }));
   vm.runInContext("loadStock()", context);
