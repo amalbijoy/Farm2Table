@@ -4,7 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Farmer Dashboard - Farm2Table</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+    integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  ></script>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -179,7 +184,7 @@
     <!-- Weekly Profit -->
     <div class="card">
       <h2>Weekly Profit</h2>
-      <p style="font-size: 1.5rem; font-weight: bold;">₹22,450</p>
+      <p id="weekly-profit" style="font-size: 1.5rem; font-weight: bold;">₹3,450</p>
       <p style="color: green;">▲ Up 12% from last week</p>
     </div>
 
@@ -200,6 +205,7 @@
   </footer>
 
   <script>
+    /* global Chart */
     // ---- Stock update logic ----
     let holdTimeout = null;
     let holdInterval = null;
@@ -290,24 +296,73 @@
       }
     }
 
-    // ---- Profit Chart ----
+    // ---- Profit Summary & Chart ----
+    const DAILY_PROFIT_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const DAILY_PROFIT_VALUES = [320, 450, 390, 520, 610, 700, 460];
+
+    function calculateWeeklyProfit(values) {
+      if (!Array.isArray(values)) return 0;
+      return values.reduce((sum, value) => {
+        return typeof value === "number" && Number.isFinite(value) ? sum + value : sum;
+      }, 0);
+    }
+
+    function formatRupees(amount) {
+      const safe = typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
+      return `₹${safe.toLocaleString("en-IN")}`;
+    }
+
+    function formatDailyBreakdown(labels, values) {
+      return labels
+        .map((day, idx) => `${day} ${values[idx] !== undefined ? values[idx] : 0}`)
+        .join(", ");
+    }
+
+    function renderWeeklyProfit(values = DAILY_PROFIT_VALUES) {
+      const total = calculateWeeklyProfit(values);
+      const weeklyProfitEl = document.getElementById("weekly-profit");
+      if (weeklyProfitEl) {
+        weeklyProfitEl.textContent = formatRupees(total);
+      }
+      return total;
+    }
+
     function initProfitChart() {
       const canvas = document.getElementById("profitChart");
       const fallback = document.getElementById("chart-fallback");
+      renderWeeklyProfit(DAILY_PROFIT_VALUES);
+
+      if (canvas) {
+        const ariaBreakdown = DAILY_PROFIT_LABELS
+          .map((day, idx) => `${day} ${formatRupees(DAILY_PROFIT_VALUES[idx])}`)
+          .join(", ");
+        canvas.setAttribute(
+          "aria-label",
+          `Line chart of daily profit for the last 7 days: ${ariaBreakdown}`
+        );
+      }
+
       if (typeof Chart === "undefined") {
         if (canvas) canvas.hidden = true;
-        if (fallback) fallback.hidden = false;
+        if (fallback) {
+          fallback.textContent = `Chart unavailable offline. Daily profit (₹): ${formatDailyBreakdown(DAILY_PROFIT_LABELS, DAILY_PROFIT_VALUES)}.`;
+          fallback.hidden = false;
+        }
         return;
       }
+
+      if (!canvas) return;
+      canvas.hidden = false;
+      if (fallback) fallback.hidden = true;
 
       const ctx = canvas.getContext("2d");
       new Chart(ctx, {
         type: "line",
         data: {
-          labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+          labels: DAILY_PROFIT_LABELS,
           datasets: [{
             label: "Daily Profit (₹)",
-            data: [320, 450, 390, 520, 610, 700, 460],
+            data: DAILY_PROFIT_VALUES,
             borderColor: "#4f46e5",
             backgroundColor: "rgba(79,70,229,0.2)",
             tension: 0.3,
@@ -322,11 +377,14 @@
       });
     }
 
-    // Initialize buttons, stock, and chart
+    // Initialize buttons, stock, profit summary, and chart
     document.addEventListener("DOMContentLoaded", () => {
       document.querySelectorAll(".increase").forEach((btn) => attachHoldEvents(btn, 1));
       document.querySelectorAll(".decrease").forEach((btn) => attachHoldEvents(btn, -1));
-      document.getElementById("save-stock-btn").addEventListener("click", saveStock);
+      const saveStockBtn = document.getElementById("save-stock-btn");
+      if (saveStockBtn) {
+        saveStockBtn.addEventListener("click", saveStock);
+      }
       loadStock();
       initProfitChart();
     });

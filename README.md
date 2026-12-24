@@ -16,7 +16,7 @@ The implementation is intentionally client-side. Product and farmer records are 
 - Mock checkout and order-bound payment flow (`payment.html?orderId=...`)
 - Order status and cancellation prototype
 - Delivery-status UI
-- Farmer login/dashboard pages
+- Farmer login/dashboard pages (with dynamically computed Weekly Profit from the 7-day sales chart data, version-pinned Chart.js with SHA-384 SRI, and an offline chart fallback)
 - Responsive HTML/CSS/JavaScript interface
 - Unique order IDs generated with `crypto.randomUUID()` when available, with a collision-safe timestamp/counter fallback, plus safe snapshot binding for legacy orders without an ID
 
@@ -30,9 +30,9 @@ node tests/validate_data.mjs
 node --test tests/app.test.mjs
 ```
 
-The checks verify that product and farmer IDs are unique, local asset and image references exist, HTML pages include baseline viewport/accessibility markup, cart and checkout totals stay accurate, `localStorage` corruption and order rendering stay safe against crashes/XSS, checkout creates unique order IDs and binds `payment.html` via `?orderId=...` (and safe snapshots for legacy orders without IDs) so payment charges only the exact displayed pending order and refuses/refreshes if it was cancelled, paid, removed, or modified, and the farmer dashboard handles offline chart loading and stock updates cleanly.
+The checks verify that product and farmer IDs are unique, farmer names are unique across all farmer records with valid product-to-farmer references, local asset and image references exist, HTML pages include baseline viewport/accessibility markup, cart and checkout totals stay accurate, `localStorage` corruption and order rendering stay safe against crashes/XSS, checkout creates unique order IDs and binds `payment.html` via `?orderId=...` (and safe snapshots for legacy orders without IDs) so payment charges only the exact displayed pending order and refuses/refreshes if it was cancelled, paid, removed, or modified, and the farmer dashboard dynamically matches Weekly Profit to its 7-day sales array, loads Chart.js from a version-pinned CDN URL with SHA-384 SRI (`crossorigin="anonymous"`), and handles offline chart loading and stock updates cleanly.
 
-The product catalogue currently uses unique IDs, including separate IDs for Apples and Watermelon.
+The sample catalogue uses unique IDs (including separate IDs for Apples and Watermelon) and distinct farmer names for all 14 farmer records.
 
 ## Run locally
 
