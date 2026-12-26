@@ -273,11 +273,17 @@
         return false;
       }
 
-      alert("Payment Successful via " + method + "!");
       targetOrder.status = "Paid";
       targetOrder.total = currentTotal;
-      saveOrders(orders);
+      targetOrder.paidAt = Date.now();
+      try {
+        saveOrders(orders);
+      } catch {
+        alert("Payment could not be saved. Check browser storage and try again.");
+        return false;
+      }
       resetActiveOrder();
+      alert("Payment Successful via " + method + "!");
       window.location.href = "delivery.html";
       return true;
     }

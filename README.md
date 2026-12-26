@@ -52,7 +52,9 @@ http://localhost:8000/
 
 Names, prices, images, ratings, delivery states, and order information are sample/prototype data.
 
-Checkout does not process real payments, and order state is stored only in the browser. The cancellation message is also part of the prototype flow rather than a real refund service.
+All payments and refunds are simulated in the browser. If storage fails during checkout, retry with the same cart. The saved checkout ID lets the app resume the pending order after a reload.
+
+Unpaid orders can be cancelled before payment. Paid orders can be cancelled for up to four hours from the recorded payment time, including the four-hour mark. Older paid orders without a verifiable timestamp remain visible with cancellation disabled.
 
 ## Development
 

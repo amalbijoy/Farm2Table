@@ -48,15 +48,9 @@ const farmers = [
 const selectedQty = {}; // key = product id, value = qty
 
 // Safe parsing & normalization helpers
-function safeReadArray(key) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+function readStoredValue(key) {
+  const raw = localStorage.getItem(key);
+  return raw === null ? [] : JSON.parse(raw);
 }
 
 function toPositiveInt(value) {
@@ -139,6 +133,9 @@ function sanitizeOrders(orders) {
       normalized.items = sanitizeCartItems(o.items);
       if (typeof o.total === "number" && Number.isFinite(o.total) && o.total >= 0) {
         normalized.total = Math.round(o.total * 100) / 100;
+      }
+      if (Number.isSafeInteger(o.paidAt) && o.paidAt >= 0) {
+        normalized.paidAt = o.paidAt;
       }
       normalized.status = o.status;
       return normalized;
@@ -246,16 +243,40 @@ function createQtyControls(labelPrefix, qtyValue, qtyId, onDecrease, onIncrease)
 }
 
 // Storage helpers
+function readCartState() {
+  const value = readStoredValue("cart");
+  if (Array.isArray(value)) return { items: sanitizeCartItems(value), checkoutId: null };
+  if (value && Array.isArray(value.items) && typeof value.checkoutId === "string" && value.checkoutId.trim()) {
+    return { items: sanitizeCartItems(value.items), checkoutId: value.checkoutId };
+  }
+  throw new Error("Invalid stored cart");
+}
+
 function getCart() {
-  return sanitizeCartItems(safeReadArray("cart"));
+  try {
+    return readCartState().items;
+  } catch {
+    return [];
+  }
 }
 
 function saveCart(cart) {
   localStorage.setItem("cart", JSON.stringify(sanitizeCartItems(cart)));
 }
 
+function readOrders() {
+  const orders = readStoredValue("orders");
+  if (!Array.isArray(orders)) throw new Error("Invalid order history");
+  return sanitizeOrders(orders);
+}
+
 function getOrders() {
-  return sanitizeOrders(safeReadArray("orders"));
+  // Rendering can fall back to an empty view. Checkout must stop on a read error.
+  try {
+    return readOrders();
+  } catch {
+    return [];
+  }
 }
 
 function saveOrders(orders) {
@@ -522,32 +543,61 @@ function changeQty(id, delta) {
   }
 }
 
-// Checkout (mock -> saves order with total + clears cart)
+// Keep the checkout ID with the cart until both writes finish. A retry after
+// a reload can then reuse the exact order, even if clearing the cart failed.
+function checkout() {
+  const cart = readCartState();
+  const items = cart.items.filter(item => Boolean(findProduct(item.id)));
+  if (!items.length) {
+    alert("Cart is empty");
+    return;
+  }
+
+  const orders = readOrders();
+  const total = calculateItemsTotal(items);
+  const orderId = cart.checkoutId || generateOrderId(orders);
+  if (!cart.checkoutId) {
+    localStorage.setItem("cart", JSON.stringify({ items: cart.items, checkoutId: orderId }));
+  }
+
+  const existing = orders.find(order => order.id === orderId);
+  if (!existing) {
+    orders.push({ id: orderId, items, total, status: "Pending" });
+    saveOrders(orders);
+  } else if (existing.status !== "Pending" || calculateOrderTotal(existing) !== total ||
+             serializeOrderItems(existing.items) !== serializeOrderItems(items)) {
+    alert("This order has changed. Review your orders and cart before continuing.");
+    return;
+  }
+
+  saveCart([]);
+  updateCartCount();
+  window.location.href = "payment.html?orderId=" + encodeURIComponent(orderId);
+}
+
 function setupCheckout() {
   const btn = document.getElementById("checkout-btn");
   if (!btn) return;
   btn.addEventListener("click", () => {
-    const validCart = getCart().filter(item => Boolean(findProduct(item.id)));
-    if (validCart.length === 0) {
-      alert("Cart is empty");
-      return;
+    try {
+      checkout();
+    } catch {
+      alert("Checkout could not finish. Check browser storage and retry with the same cart.");
     }
-
-    const total = calculateItemsTotal(validCart);
-    const orders = getOrders();
-    const orderId = generateOrderId(orders);
-    orders.push({
-      id: orderId,
-      items: validCart,
-      total,
-      status: "Pending",
-    });
-    saveOrders(orders);
-    saveCart([]);
-    updateCartCount();
-
-    window.location.href = `payment.html?orderId=${encodeURIComponent(orderId)}`;
   });
+}
+
+const CANCELLATION_WINDOW_MS = 4 * 60 * 60 * 1000;
+
+function cancellationBlock(order) {
+  if (order.status === "Pending") return null;
+  if (order.status !== "Paid") return "This order has already been processed.";
+  const elapsed = Date.now() - order.paidAt;
+  if (!Number.isSafeInteger(order.paidAt) || elapsed < 0) {
+    return "Cancellation unavailable because the payment time cannot be verified.";
+  }
+  if (elapsed > CANCELLATION_WINDOW_MS) return "The 4-hour cancellation window has closed.";
+  return null;
 }
 
 // Render delivery status
@@ -593,11 +643,17 @@ function renderOrders() {
     el.appendChild(itemsLine);
     el.appendChild(totalLine);
 
+    const blocked = cancellationBlock(order);
     if (order.status === "Pending" || order.status === "Paid") {
       const note = document.createElement("div");
       note.className = "cancellation-statement";
-      note.textContent = "ⓘ (Cancellation only allowed upto 4hr after payment)";
+      note.textContent = blocked || (order.status === "Paid"
+        ? "You can cancel within 4 hours of payment."
+        : "You can cancel this unpaid order before payment.");
+      el.appendChild(note);
+    }
 
+    if (!blocked) {
       const actions = document.createElement("div");
       actions.className = "right-align";
 
@@ -614,7 +670,6 @@ function renderOrders() {
       });
 
       actions.appendChild(cancelBtn);
-      el.appendChild(note);
       el.appendChild(actions);
     }
 
@@ -622,50 +677,53 @@ function renderOrders() {
   });
 }
 
-// Cancellation of orders
-function cancelOrder(orderId) {
-  if (typeof orderId !== "string" || orderId.trim() === "") return;
-  const orders = getOrders();
-  const order = orders.find(o => o.id === orderId);
-
+// Check the current status and time again, even if the page was left open.
+function cancelOrderAt(orders, index) {
+  const order = orders[index];
   if (!order) return;
-
-  // Allow cancellation for Pending or Paid orders
-  if (order.status !== "Pending" && order.status !== "Paid") {
-    alert("This order cannot be cancelled (already processed).");
+  const blocked = cancellationBlock(order);
+  if (blocked) {
+    renderOrders();
+    alert(blocked);
     return;
   }
 
+  const paid = order.status === "Paid";
   order.status = "Cancelled";
-  saveOrders(orders);
+  try {
+    saveOrders(orders);
+  } catch {
+    alert("Cancellation could not be saved. Check browser storage and try again.");
+    return;
+  }
   renderOrders();
-  alert(`Order ${orderId} has been cancelled. You will be refunded the full amount within 24 hours.`);
+  const label = order.id || "#" + (index + 1);
+  alert("Order " + label + " has been cancelled." + (paid ? " The mock payment was refunded." : ""));
+}
+
+function cancelOrder(orderId) {
+  const orders = getOrders();
+  cancelOrderAt(orders, findOrderIndexById(orders, orderId));
 }
 
 function cancelLegacyOrder(snapshot) {
   const orders = getOrders();
-  const targetIndex = findLegacyOrderIndex(orders, snapshot);
-  if (targetIndex < 0) return;
-
-  const order = orders[targetIndex];
-  if (order.status !== "Pending" && order.status !== "Paid") {
-    alert("This order cannot be cancelled (already processed).");
-    return;
-  }
-
-  order.status = "Cancelled";
-  saveOrders(orders);
-  renderOrders();
-  alert(`Order #${targetIndex + 1} has been cancelled. You will be refunded the full amount within 24 hours.`);
+  cancelOrderAt(orders, findLegacyOrderIndex(orders, snapshot));
 }
 
 // Clear up delivery history
 function clearDeliveredOrders() {
-  let orders = getOrders();
-  const before = orders.length;
-  // Keep only non-delivered / non-cancelled orders
-  orders = orders.filter(o => o.status !== "Delivered" && o.status !== "Cancelled");
-  saveOrders(orders);
+  let orders;
+  let before;
+  try {
+    orders = readOrders();
+    before = orders.length;
+    orders = orders.filter(o => o.status !== "Delivered" && o.status !== "Cancelled");
+    saveOrders(orders);
+  } catch {
+    alert("Order history could not be cleared. Check browser storage and try again.");
+    return;
+  }
   renderOrders();
   alert(`Removed ${before - orders.length} delivered/cancelled order(s) from history.`);
 }
