@@ -737,6 +737,163 @@ test("setupCheckout assigns unique order IDs and navigates with orderId query pa
   );
 });
 
+test("a failed payment write keeps the same order payable without a success message", () => {
+  const ctx = loadPaymentContext({
+    orders: [{ id: "A", status: "Pending", items: [{ id: "p1", qty: 1 }], total: 40 }],
+  });
+  const write = ctx.localStorage.setItem;
+  ctx.localStorage.setItem = () => { throw new Error("storage full"); };
+  assert.equal(ctx.context.processPayment(), false);
+  assert.doesNotMatch(ctx.alerts.join(" "), /successful/i);
+  assert.match(ctx.alerts.at(-1), /storage|save/i);
+  assert.equal(ctx.context.getOrders()[0].status, "Pending");
+  assert.equal(ctx.window.location.href, "payment.html");
+
+  ctx.localStorage.setItem = write;
+  assert.equal(ctx.context.processPayment(), true);
+  assert.equal(ctx.context.getOrders()[0].status, "Paid");
+  assert.ok(Number.isSafeInteger(ctx.context.getOrders()[0].paidAt));
+  assert.equal(ctx.alerts.filter(a => /successful/i.test(a)).length, 1);
+});
+
+test("checkout retries survive failed writes, reloads and identical future purchases", () => {
+  const cart = [{ id: "p1", qty: 1 }];
+  for (const failure of ["stage cart", "orders", "clear cart"]) {
+    const btn = new FakeElement("button", "checkout-btn");
+    const ctx = loadAppContext({
+      storageInitial: { cart: JSON.stringify(cart) },
+      elements: { "checkout-btn": btn },
+    });
+    ctx.context.setupCheckout();
+    const write = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (key, value) => {
+      if ((failure === "stage cart" && key === "cart" && value !== "[]") ||
+          (failure === "orders" && key === "orders") ||
+          (failure === "clear cart" && key === "cart" && value === "[]")) {
+        throw new Error("storage full");
+      }
+      write(key, value);
+    };
+    btn.dispatch("click");
+    btn.dispatch("click");
+    assert.match(ctx.alerts.at(-1), /storage|retry/i);
+    assert.doesNotMatch(ctx.window.location.href, /payment/);
+    assert.equal(ctx.context.getCart().length, 1);
+    const staged = ctx.context.getOrders();
+    assert.ok(staged.length <= 1);
+
+    // Recreate the whole page with only persisted data.
+    const retry = new FakeElement("button", "checkout-btn");
+    const next = loadAppContext({
+      elements: { "checkout-btn": retry },
+      extraGlobals: { localStorage: ctx.localStorage },
+    });
+    ctx.localStorage.setItem = write;
+    next.context.setupCheckout();
+    retry.dispatch("click");
+    const orders = next.context.getOrders();
+    assert.equal(orders.length, 1);
+    if (staged.length) assert.equal(orders[0].id, staged[0].id);
+    assert.equal(next.window.location.href, "payment.html?orderId=" + orders[0].id);
+    assert.equal(next.context.getCart().length, 0);
+
+    next.context.saveCart(cart);
+    retry.dispatch("click");
+    const later = next.context.getOrders();
+    assert.equal(later.length, 2);
+    assert.notEqual(later[0].id, later[1].id);
+  }
+});
+
+test("checkout keeps the cart and existing order history when storage cannot be read", () => {
+  const btn = new FakeElement("button", "checkout-btn");
+  const history = JSON.stringify([{ id: "old", status: "Paid", items: [] }]);
+  const ctx = loadAppContext({
+    storageInitial: { cart: JSON.stringify([{ id: "p1", qty: 1 }]), orders: history },
+    elements: { "checkout-btn": btn },
+  });
+  const read = ctx.localStorage.getItem;
+  ctx.localStorage.getItem = key => {
+    if (key === "orders") throw new Error("read failed");
+    return read(key);
+  };
+  ctx.context.setupCheckout();
+  btn.dispatch("click");
+  assert.equal(read("orders"), history);
+  assert.equal(ctx.context.getCart().length, 1);
+  assert.match(ctx.alerts.at(-1), /storage|retry/i);
+  ctx.context.clearDeliveredOrders();
+  assert.equal(read("orders"), history);
+  assert.match(ctx.alerts.at(-1), /storage/i);
+});
+
+test("cancellation checks payment time at click, including legacy orders without IDs", () => {
+  const paidAt = Date.UTC(2026, 5, 15, 8);
+  const windowMs = 4 * 60 * 60 * 1000;
+  for (const hasId of [true, false]) {
+    for (const age of [0, windowMs, windowMs + 1]) {
+      let now = paidAt;
+      const order = { items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" };
+      if (hasId) order.id = "A";
+      const payment = loadPaymentContext({
+        orders: [order], extraGlobals: { Date: { now: () => now } },
+      });
+      assert.equal(payment.context.processPayment(), true);
+      const list = new FakeElement("div", "order-list");
+      const ctx = loadAppContext({
+        elements: { "order-list": list },
+        extraGlobals: { localStorage: payment.localStorage, Date: { now: () => now } },
+      });
+      ctx.context.renderOrders();
+      assert.equal(ctx.context.getOrders()[0].paidAt, paidAt);
+      const cancel = list.querySelector("button");
+      assert.ok(cancel);
+      now += age;
+      cancel.dispatch("click");
+      if (age <= windowMs) {
+        assert.equal(ctx.context.getOrders()[0].status, "Cancelled");
+        assert.match(ctx.alerts.at(-1), /refund/i);
+      } else {
+        assert.equal(ctx.context.getOrders()[0].status, "Paid");
+        assert.match(ctx.alerts.at(-1), /4.hour|four.hour/i);
+        assert.equal(list.querySelectorAll("button").length, 0);
+      }
+    }
+  }
+});
+
+test("a failed cancellation write keeps the order and never announces a refund", () => {
+  const ctx = loadAppContext({
+    storageInitial: { orders: JSON.stringify([
+      { id: "paid", status: "Paid", paidAt: Date.now(), items: [] },
+    ]) },
+  });
+  ctx.localStorage.setItem = () => { throw new Error("storage full"); };
+  ctx.context.cancelOrder("paid");
+  assert.equal(ctx.context.getOrders()[0].status, "Paid");
+  assert.match(ctx.alerts.at(-1), /storage/i);
+  assert.doesNotMatch(ctx.alerts.at(-1), /refund/i);
+});
+
+test("unpaid cancellations never promise refunds and unknown payment times stay protected", () => {
+  const list = new FakeElement("div", "order-list");
+  const ctx = loadAppContext({
+    elements: { "order-list": list },
+    storageInitial: { orders: JSON.stringify([
+      { id: "pending", status: "Pending", items: [] },
+      { id: "old", status: "Paid", items: [] },
+    ]) },
+  });
+  ctx.context.renderOrders();
+  assert.equal(list.querySelectorAll("button").length, 1);
+  ctx.context.cancelOrder("pending");
+  assert.equal(ctx.context.getOrders()[0].status, "Cancelled");
+  assert.doesNotMatch(ctx.alerts.at(-1), /refund/i);
+  ctx.context.cancelOrder("old");
+  assert.equal(ctx.context.getOrders()[1].status, "Paid");
+  assert.match(ctx.alerts.at(-1), /payment time/i);
+});
+
 test("demo data has unique product/farmer IDs, unique farmer names, and valid product-farmer references", () => {
   const farmerGrid = new FakeElement("div", "farmer-grid");
   const { context } = loadAppContext({
