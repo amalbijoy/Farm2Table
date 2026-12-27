@@ -579,6 +579,14 @@ function checkout() {
   if (!existing) {
     orders.push({ id: orderId, items, total, status: "Pending" });
     saveOrders(orders);
+  } else if (existing.status === "Cancelled") {
+    // Clearing the cart may have failed after the order was saved. Retire
+    // only its checkout ID and require a new click before making a purchase.
+    saveCart(cart.items);
+    renderCart();
+    updateCartCount();
+    alert("The previous order was cancelled. Review your cart and check out again to place a new order.");
+    return;
   } else if (existing.status !== "Pending" || calculateOrderTotal(existing) !== total ||
              serializeOrderItems(existing.items) !== serializeOrderItems(items)) {
     alert("This order has changed. Review your orders and cart before continuing.");
@@ -700,9 +708,21 @@ function renderOrders() {
 }
 
 // Check the current status and time again, even if the page was left open.
-function cancelOrderAt(orders, index) {
+function cancelStoredOrder(findIndex) {
+  let orders;
+  try {
+    orders = readOrders();
+  } catch {
+    alert("Could not read your orders. Check browser storage and try again.");
+    return;
+  }
+  const index = findIndex(orders);
   const order = orders[index];
-  if (!order) return;
+  if (!order) {
+    renderOrders();
+    alert("The order is no longer available. Review your updated orders.");
+    return;
+  }
   const blocked = cancellationBlock(order);
   if (blocked) {
     renderOrders();
@@ -724,13 +744,11 @@ function cancelOrderAt(orders, index) {
 }
 
 function cancelOrder(orderId) {
-  const orders = getOrders();
-  cancelOrderAt(orders, findOrderIndexById(orders, orderId));
+  cancelStoredOrder(orders => findOrderIndexById(orders, orderId));
 }
 
 function cancelLegacyOrder(snapshot) {
-  const orders = getOrders();
-  cancelOrderAt(orders, findLegacyOrderIndex(orders, snapshot));
+  cancelStoredOrder(orders => findLegacyOrderIndex(orders, snapshot));
 }
 
 // Clear up delivery history
