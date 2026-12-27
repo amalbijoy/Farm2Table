@@ -276,6 +276,41 @@ test("corrupt localStorage JSON and invalid cart items do not crash app.js", () 
   assert.equal(cartTotal.textContent, "80.00");
 });
 
+test("cart edits never overwrite unreadable items or claim a failed write succeeded", () => {
+  const original = JSON.stringify({ items: [{ id: "p1", qty: 3 }], checkoutId: "retry" });
+  for (const edit of ["addSelectedToCart('p5')", "addToCart('p5')", "changeCartQty('p1', 1)",
+                      "changeQty('p5', 1)", "removeFromCart('p1')"]) {
+    for (const failure of ["getItem", "setItem"]) {
+      const count = new FakeElement("span", "cart-count");
+      const { context, localStorage, alerts } = loadAppContext({
+        storageInitial: { cart: original }, elements: { "cart-count": count },
+      });
+      context.updateCartCount();
+      const originalMethod = localStorage[failure];
+      localStorage[failure] = () => {
+        localStorage[failure] = originalMethod;
+        throw new Error("storage temporarily unavailable");
+      };
+      vm.runInContext(edit, context);
+      assert.equal(localStorage.getItem("cart"), original, edit);
+      assert.equal(count.textContent, "3");
+      assert.match(alerts.at(-1), /storage/i);
+      vm.runInContext(edit, context);
+      assert.equal(count.textContent, edit.startsWith("remove") ? "0" : "4");
+      assert.equal(alerts.length, 1);
+    }
+  }
+});
+
+test("adding a product does not overwrite malformed storage", () => {
+  for (const cart of ["{invalid", "null", "{}"]) {
+    const { context, localStorage, alerts } = loadAppContext({ storageInitial: { cart } });
+    context.addSelectedToCart("p5");
+    assert.equal(localStorage.getItem("cart"), cart);
+    assert.match(alerts.at(-1), /storage/i);
+  }
+});
+
 test("quantity selection, addToCart, changeCartQty, and currency formatting behave correctly", () => {
   const qtySpan = new FakeElement("span", "qty-p1");
   qtySpan.textContent = "1";
