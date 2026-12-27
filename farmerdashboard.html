@@ -178,6 +178,7 @@
           </div>
         </li>
       </ul>
+      <p id="stock-notice" role="status" hidden></p>
       <button type="button" id="save-stock-btn" class="save-btn">Save Stock</button>
     </div>
 
@@ -222,6 +223,7 @@
     }
 
     function changeStock(button, change) {
+      if (button.disabled) return;
       const quantitySpan = button.parentElement.querySelector(".quantity");
       let current = Number.parseInt(quantitySpan.textContent, 10);
       if (!Number.isFinite(current)) current = 0;
@@ -246,6 +248,7 @@
         didRepeat = false;
         holdTimeout = setTimeout(() => {
           didRepeat = true;
+          changeStock(button, change);
           holdInterval = setInterval(() => changeStock(button, change), 100);
         }, 350);
       });
@@ -263,36 +266,79 @@
       });
     }
 
-    // Save stock into localStorage
+    // undefined means the dashboard has no trustworthy baseline. null means
+    // the read succeeded and no stock has been saved yet.
+    let stockSnapshot;
+    const stockDefaults = new Map();
+
+    function stockStatus(message = "") {
+      const notice = document.getElementById("stock-notice");
+      if (notice) {
+        notice.hidden = !message;
+        notice.textContent = message;
+      }
+      const blocked = stockSnapshot === undefined;
+      if (blocked) stopHold();
+      const button = document.getElementById("save-stock-btn");
+      if (button) button.textContent = blocked ? "Reload Stock" : "Save Stock";
+      for (const selector of [".increase", ".decrease"]) {
+        document.querySelectorAll(selector).forEach(btn => { btn.disabled = blocked; });
+      }
+    }
+
     function saveStock() {
-      const items = document.querySelectorAll(".produce-item");
-      const stockData = {};
-      items.forEach((item) => {
-        const name = item.getAttribute("data-item");
-        const qty = Number.parseInt(item.querySelector(".quantity").textContent, 10);
-        stockData[name] = `${Number.isFinite(qty) && qty >= 0 ? qty : 0} kg`;
-      });
-      localStorage.setItem("produceStock", JSON.stringify(stockData));
+      if (stockSnapshot === undefined) {
+        loadStock();
+        return;
+      }
+      try {
+        if (localStorage.getItem("produceStock") !== stockSnapshot) {
+          stockSnapshot = undefined;
+          stockStatus("Stock changed elsewhere. Reload stock and review the new quantities before saving.");
+          return;
+        }
+        const stock = stockSnapshot === null ? {} : JSON.parse(stockSnapshot);
+        document.querySelectorAll(".produce-item").forEach(item => {
+          const qty = Number(item.querySelector(".quantity").textContent);
+          if (!Number.isSafeInteger(qty) || qty < 0) throw new Error("Invalid quantity");
+          stock[item.getAttribute("data-item")] = qty + " kg";
+        });
+        const updated = JSON.stringify(stock);
+        localStorage.setItem("produceStock", updated);
+        stockSnapshot = updated;
+      } catch {
+        stockStatus("Stock was not saved. Check browser storage and try again.");
+        return;
+      }
+      stockStatus();
       alert("Stock saved successfully!");
     }
 
     // Load stock on page load
     function loadStock() {
-      const savedData = localStorage.getItem("produceStock");
-      if (!savedData) return;
       try {
-        const stockData = JSON.parse(savedData);
-        if (!stockData || typeof stockData !== "object" || Array.isArray(stockData)) return;
-        document.querySelectorAll(".produce-item").forEach((item) => {
+        const savedData = localStorage.getItem("produceStock");
+        const stockData = savedData === null ? {} : JSON.parse(savedData);
+        if (!stockData || typeof stockData !== "object" || Array.isArray(stockData)) {
+          throw new Error("Invalid stock");
+        }
+        const values = [];
+        document.querySelectorAll(".produce-item").forEach(item => {
           const name = item.getAttribute("data-item");
-          if (stockData[name] === undefined) return;
-          const parsed = Number.parseInt(stockData[name], 10);
-          if (Number.isFinite(parsed) && parsed >= 0) {
-            item.querySelector(".quantity").textContent = String(parsed);
-          }
+          const span = item.querySelector(".quantity");
+          if (!stockDefaults.has(name)) stockDefaults.set(name, span.textContent);
+          const raw = stockData[name] === undefined ? stockDefaults.get(name) : stockData[name];
+          if (typeof raw !== "number" && typeof raw !== "string") throw new Error("Invalid stock");
+          const match = /^(\d+)(?: kg)?$/.exec(String(raw));
+          if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error("Invalid stock");
+          values.push([span, match[1]]);
         });
+        values.forEach(([span, value]) => { span.textContent = value; });
+        stockSnapshot = savedData;
+        stockStatus();
       } catch {
-        // Ignore corrupted localStorage data
+        stockSnapshot = undefined;
+        stockStatus("Could not read saved quantities. Reload stock before editing or saving.");
       }
     }
 

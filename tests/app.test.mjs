@@ -155,8 +155,8 @@ function createDom(elementsById = {}, { queryMap = {} } = {}) {
       if (!winListeners.has(type)) winListeners.set(type, []);
       winListeners.get(type).push(fn);
     },
-    dispatch(type) {
-      for (const fn of winListeners.get(type) || []) fn();
+    dispatch(type, event = {}) {
+      for (const fn of winListeners.get(type) || []) fn(event);
     },
   };
 
@@ -412,6 +412,32 @@ function loadPaymentContext({
   vm.runInContext(paymentScript, ctx.context, { filename: "payment.html" });
   return { ...ctx, cartTotalEl, payBtn, radio };
 }
+
+test("a stale checkout refreshes the cart and requires review, even for equal totals", () => {
+  for (const notify of [true, false]) {
+    for (const item of [{ id: "p5", qty: 1 }, { id: "p10", qty: 1 }]) {
+      const button = new FakeElement("button", "checkout-btn");
+      const total = new FakeElement("span", "cart-total");
+      const ctx = loadAppContext({
+        storageInitial: { cart: JSON.stringify([{ id: "p1", qty: 1 }]) },
+        elements: { "checkout-btn": button, "cart-items": new FakeElement("div"), "cart-total": total },
+      });
+      ctx.document.dispatch("DOMContentLoaded");
+      assert.equal(total.textContent, "40.00");
+      ctx.localStorage.setItem("cart", JSON.stringify([item]));
+      if (notify) ctx.window.dispatch("storage", { key: "cart" });
+      button.dispatch("click");
+      assert.equal(ctx.context.getOrders().length, 0);
+      assert.equal(ctx.window.location.href, "");
+      assert.equal(ctx.localStorage.getItem("cart"), JSON.stringify([item]));
+      assert.match(ctx.alerts.at(-1), /review/i);
+      assert.equal(total.textContent, item.id === "p5" ? "500.00" : "40.00");
+      button.dispatch("click");
+      assert.equal(ctx.context.getOrders().length, 1);
+      assert.equal(ctx.context.getOrders()[0].items[0].id, item.id);
+    }
+  }
+});
 
 test("checkout stores order total and payment.html charges the pending order accurately", () => {
   const checkoutBtn = new FakeElement("button", "checkout-btn");
@@ -1069,7 +1095,7 @@ test("farmerdashboard.html Weekly Profit dynamically matches the 7-day sales arr
   assert.equal(vm.runInContext("calculateWeeklyProfit([10, NaN, null, 20])", context), 30);
 });
 
-test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and click updates safely", () => {
+function loadDashboard(initial = {}, timers = {}) {
   const item = new FakeElement("li");
   item.className = "produce-item";
   item.setAttribute("data-item", "Tomatoes 🍅");
@@ -1093,9 +1119,11 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
   fallback.hidden = true;
   const saveBtn = new FakeElement("button", "save-stock-btn");
 
-  const localStorage = createStorage({ produceStock: "{corrupt" });
+  const localStorage = createStorage(initial);
+  const notice = new FakeElement("p", "stock-notice");
   const { document, window: win } = createDom({
     "produce-list": item,
+    "stock-notice": notice,
     "weekly-profit": weeklyProfitEl,
     profitChart: canvas,
     "chart-fallback": fallback,
@@ -1113,10 +1141,18 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
     clearTimeout,
     setInterval,
     clearInterval,
+    ...timers,
   });
 
   const script = extractInlineScript("farmerdashboard.html");
   vm.runInContext(script, context, { filename: "farmerdashboard.html" });
+  return { context, document, localStorage, qtySpan, incBtn, decBtn, saveBtn, alerts,
+           weeklyProfitEl, canvas, fallback, notice };
+}
+
+test("dashboard keeps invalid stock intact and loads the chart fallback independently", () => {
+  const { context, document, localStorage, qtySpan, incBtn, saveBtn, alerts,
+          weeklyProfitEl, canvas, fallback, notice } = loadDashboard({ produceStock: "{corrupt" });
   document.dispatch("DOMContentLoaded");
 
   assert.equal(qtySpan.textContent, "120");
@@ -1128,6 +1164,13 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
   localStorage.setItem("produceStock", JSON.stringify({ "Tomatoes 🍅": "not-a-number" }));
   vm.runInContext("loadStock()", context);
   assert.equal(qtySpan.textContent, "120");
+  saveBtn.dispatch("click");
+  assert.match(notice.textContent, /reload/i);
+  assert.equal(JSON.parse(localStorage.getItem("produceStock"))["Tomatoes 🍅"], "not-a-number");
+  assert.equal(alerts.length, 0);
+  localStorage.removeItem("produceStock");
+  saveBtn.dispatch("click");
+  assert.equal(localStorage.getItem("produceStock"), null);
 
   incBtn.dispatch("pointerdown");
   incBtn.dispatch("pointerup");
@@ -1137,6 +1180,62 @@ test("farmerdashboard.html handles corrupt produceStock, missing Chart CDN, and 
   saveBtn.dispatch("click");
   assert.deepEqual(JSON.parse(localStorage.getItem("produceStock")), { "Tomatoes 🍅": "121 kg" });
   assert.match(alerts[0], /saved/i);
+});
+
+test("a failed inventory read requires a successful reload before saving", () => {
+  const old = JSON.stringify({ "Tomatoes 🍅": "9 kg" });
+  const { document, localStorage, qtySpan, incBtn, saveBtn, alerts, notice } =
+    loadDashboard({ produceStock: old });
+  const read = localStorage.getItem;
+  localStorage.getItem = () => {
+    localStorage.getItem = read;
+    throw new Error("read failure");
+  };
+  document.dispatch("DOMContentLoaded");
+  assert.match(notice.textContent, /reload/i);
+  assert.equal(incBtn.disabled, true);
+  saveBtn.dispatch("click");
+  assert.equal(read("produceStock"), old);
+  assert.equal(alerts.length, 0);
+  assert.equal(qtySpan.textContent, "9");
+  incBtn.dispatch("click");
+  const write = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error("full"); };
+  saveBtn.dispatch("click");
+  assert.equal(read("produceStock"), old);
+  assert.equal(alerts.length, 0);
+  localStorage.setItem = write;
+  saveBtn.dispatch("click");
+  assert.equal(JSON.parse(read("produceStock"))["Tomatoes 🍅"], "10 kg");
+  assert.equal(alerts.length, 1);
+  const newer = JSON.stringify({ "Tomatoes 🍅": "25 kg" });
+  write("produceStock", newer);
+  saveBtn.dispatch("click");
+  assert.equal(read("produceStock"), newer);
+  assert.equal(alerts.length, 1);
+});
+
+test("stock adjustments work on either side of the hold threshold and stop on release", () => {
+  for (const [ms, steps] of [[100, 1], [349, 1], [350, 1], [400, 1], [449, 1], [450, 2], [650, 4]]) {
+    let delay, repeat;
+    const { document, incBtn, decBtn, qtySpan } = loadDashboard({}, {
+      setTimeout(fn, after) { delay = { fn, after }; return 1; },
+      setInterval(fn, every) { repeat = { fn, every }; return 2; },
+      clearTimeout() { delay = null; }, clearInterval() { repeat = null; },
+    });
+    document.dispatch("DOMContentLoaded");
+    for (const button of [incBtn, decBtn]) {
+      button.dispatch("pointerdown");
+      if (ms >= delay.after) {
+        delay.fn();
+        for (let t = delay.after + repeat.every; t <= ms; t += repeat.every) repeat.fn();
+      }
+      button.dispatch("pointerup");
+      button.dispatch("click");
+      assert.equal(Number(qtySpan.textContent), button === incBtn ? 120 + steps : 120, ms + "ms");
+      assert.ok(!delay && !repeat);
+    }
+  }
 });
 
 test("farmerLogin.html validates credentials and toggles aria-invalid", () => {

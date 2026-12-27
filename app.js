@@ -431,13 +431,17 @@ function addToCart(id) {
   adjustCartItem(id, qty, true);
 }
 
-// Render cart
+// Remember exactly which products and quantities the customer has seen.
+let displayedCart = null;
+let cartNeedsReview = false;
+
 function renderCart() {
   const list = document.getElementById("cart-items");
   const totalEl = document.getElementById("cart-total");
   if (!list || !totalEl) return;
 
   const cart = getCart().filter(item => Boolean(findProduct(item.id)));
+  displayedCart = serializeOrderItems(cart);
   list.textContent = "";
   if (cart.length === 0) {
     const empty = document.createElement("div");
@@ -551,6 +555,14 @@ function changeQty(id, delta) {
 function checkout() {
   const cart = readCartState();
   const items = cart.items.filter(item => Boolean(findProduct(item.id)));
+  // The storage event may still be queued when the user clicks Checkout.
+  if (cartNeedsReview || (displayedCart !== null && displayedCart !== serializeOrderItems(items))) {
+    renderCart();
+    updateCartCount();
+    cartNeedsReview = false;
+    alert("Your cart changed. Review the updated items and total before checking out again.");
+    return;
+  }
   if (!items.length) {
     alert("Cart is empty");
     return;
@@ -581,6 +593,13 @@ function checkout() {
 function setupCheckout() {
   const btn = document.getElementById("checkout-btn");
   if (!btn) return;
+  window.addEventListener("storage", event => {
+    if (event.key !== "cart" && event.key !== null) return;
+    const previous = displayedCart;
+    renderCart();
+    updateCartCount();
+    if (displayedCart !== previous) cartNeedsReview = true;
+  });
   btn.addEventListener("click", () => {
     try {
       checkout();
