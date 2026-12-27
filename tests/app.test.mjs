@@ -866,6 +866,68 @@ test("checkout retries survive failed writes, reloads and identical future purch
   }
 });
 
+test("reviewing a cancelled partial checkout permits one new order after a reload", () => {
+  const items = [{ id: "p1", qty: 1 }];
+  const storage = createStorage({ cart: JSON.stringify(items) });
+  const write = storage.setItem;
+  const page = () => {
+    const checkout = new FakeElement("button");
+    const ctx = loadAppContext({
+      elements: { "checkout-btn": checkout, "cart-items": new FakeElement("div"),
+                  "cart-total": new FakeElement("span") },
+      extraGlobals: { localStorage: storage },
+    });
+    ctx.document.dispatch("DOMContentLoaded");
+    return { ...ctx, submit: () => checkout.dispatch("click") };
+  };
+  const first = page();
+  storage.setItem = (key, value) => {
+    if (key === "cart" && value === "[]") throw new Error("clear failed");
+    write(key, value);
+  };
+  first.submit();
+  const staged = storage.getItem("cart");
+  const oldId = JSON.parse(staged).checkoutId;
+  assert.ok(oldId);
+  storage.setItem = write;
+  first.context.cancelOrder(oldId);
+  const retry = page();
+  storage.setItem = () => { throw new Error("storage full"); };
+  retry.submit();
+  assert.match(retry.alerts.at(-1), /storage/i);
+  assert.equal(storage.getItem("cart"), staged);
+  storage.setItem = write;
+  retry.submit();
+  assert.match(retry.alerts.at(-1), /cancelled.*review/i);
+  assert.equal(retry.window.location.href, "");
+  assert.deepEqual(JSON.parse(storage.getItem("cart")), items);
+  assert.equal(retry.context.getOrders().length, 1);
+
+  const reviewed = page();
+  reviewed.submit();
+  const orders = reviewed.context.getOrders();
+  assert.equal(orders.length, 2);
+  assert.equal(orders[0].status, "Cancelled");
+  assert.equal(orders[0].id, oldId);
+  assert.equal(orders[1].status, "Pending");
+  assert.notEqual(orders[1].id, oldId);
+  assert.equal(orders[1].total, 40);
+  assert.equal(reviewed.window.location.href, "payment.html?orderId=" + orders[1].id);
+});
+
+test("a completed order never becomes a second purchase on retry", () => {
+  const items = [{ id: "p1", qty: 1 }];
+  for (const status of ["Paid", "Delivered"]) {
+    const cart = JSON.stringify({ items, checkoutId: "prior" });
+    const orders = JSON.stringify([{ id: "prior", status, items, total: 40 }]);
+    const ctx = loadAppContext({ storageInitial: { cart, orders } });
+    ctx.context.checkout();
+    assert.equal(ctx.localStorage.getItem("cart"), cart);
+    assert.equal(ctx.localStorage.getItem("orders"), orders);
+    assert.equal(ctx.window.location.href, "");
+  }
+});
+
 test("checkout keeps the cart and existing order history when storage cannot be read", () => {
   const btn = new FakeElement("button", "checkout-btn");
   const history = JSON.stringify([{ id: "old", status: "Paid", items: [] }]);
@@ -920,6 +982,24 @@ test("cancellation checks payment time at click, including legacy orders without
         assert.equal(list.querySelectorAll("button").length, 0);
       }
     }
+  }
+});
+
+test("a failed cancellation read is reported and can be retried with or without an ID", () => {
+  for (const id of ["order-a", undefined]) {
+    const list = new FakeElement("div", "order-list");
+    const orders = JSON.stringify([{ id, items: [{ id: "p1", qty: 1 }], status: "Pending" }]);
+    const ctx = loadAppContext({ elements: { "order-list": list }, storageInitial: { orders } });
+    ctx.context.renderOrders();
+    const cancel = list.querySelector("button");
+    const read = ctx.localStorage.getItem;
+    ctx.localStorage.getItem = () => { throw new Error("read failure"); };
+    cancel.dispatch("click");
+    assert.match(ctx.alerts.at(-1), /read.*try again/i);
+    assert.equal(read("orders"), orders);
+    ctx.localStorage.getItem = read;
+    cancel.dispatch("click");
+    assert.equal(ctx.context.getOrders()[0].status, "Cancelled");
   }
 });
 
