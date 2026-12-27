@@ -119,27 +119,22 @@ function generateOrderId(existingOrders) {
   return candidate;
 }
 
-function sanitizeOrders(orders) {
-  if (!Array.isArray(orders)) return [];
-  return orders
-    .filter(o => o && typeof o === "object" && typeof o.status === "string" && o.status.trim() !== "")
-    .map(o => {
-      const normalized = {};
-      if (typeof o.id === "string" && o.id.trim() !== "") {
-        normalized.id = o.id;
-      } else if (typeof o.id === "number" && Number.isFinite(o.id)) {
-        normalized.id = String(o.id);
-      }
-      normalized.items = sanitizeCartItems(o.items);
-      if (typeof o.total === "number" && Number.isFinite(o.total) && o.total >= 0) {
-        normalized.total = Math.round(o.total * 100) / 100;
-      }
-      if (Number.isSafeInteger(o.paidAt) && o.paidAt >= 0) {
-        normalized.paidAt = o.paidAt;
-      }
-      normalized.status = o.status;
-      return normalized;
-    });
+// History is a single storage value. Never discard rows or item fields while
+// preparing to update an unrelated order. Legacy orders may lack an ID or total.
+function validateOrders(orders) {
+  if (!Array.isArray(orders)) throw new Error("Invalid order history");
+  for (const order of orders) {
+    if (!order || typeof order.status !== "string" || !order.status.trim() ||
+        !Array.isArray(order.items) ||
+        order.items.some(item => !item || typeof item.id !== "string" ||
+          !item.id.trim() || toPositiveInt(item.qty) === null) ||
+        (order.id !== undefined && !Number.isFinite(order.id) &&
+          (typeof order.id !== "string" || !order.id.trim())) ||
+        (order.total !== undefined && (!Number.isFinite(order.total) || order.total < 0)) ||
+        (order.paidAt !== undefined && (!Number.isSafeInteger(order.paidAt) || order.paidAt < 0))) {
+      throw new Error("Invalid stored order");
+    }
+  }
 }
 
 function serializeOrderItems(items) {
@@ -302,8 +297,11 @@ function adjustCartItem(id, step, allowNew) {
 
 function readOrders() {
   const orders = readStoredValue("orders");
-  if (!Array.isArray(orders)) throw new Error("Invalid order history");
-  return sanitizeOrders(orders);
+  validateOrders(orders);
+  for (const order of orders) {
+    if (typeof order.id === "number") order.id = String(order.id);
+  }
+  return orders;
 }
 
 function getOrders() {
@@ -316,7 +314,8 @@ function getOrders() {
 }
 
 function saveOrders(orders) {
-  localStorage.setItem("orders", JSON.stringify(sanitizeOrders(orders)));
+  validateOrders(orders);
+  localStorage.setItem("orders", JSON.stringify(orders));
 }
 
 // Update cart count everywhere
@@ -634,7 +633,13 @@ function cancellationBlock(order) {
 function renderOrders() {
   const list = document.getElementById("order-list");
   if (!list) return;
-  const orders = getOrders();
+  let orders;
+  try {
+    orders = readOrders();
+  } catch {
+    list.textContent = "Could not read your order history. Check browser storage and try again.";
+    return;
+  }
 
   list.textContent = "";
   if (orders.length === 0) {

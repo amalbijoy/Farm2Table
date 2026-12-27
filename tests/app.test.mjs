@@ -258,7 +258,7 @@ test("corrupt localStorage JSON and invalid cart items do not crash app.js", () 
   assert.equal(countEl.textContent, "0");
   assert.equal(cartTotal.textContent, "0.00");
   assert.equal(cartItems.textContent, "Your cart is empty.");
-  assert.equal(orderList.textContent, "No orders yet.");
+  assert.match(orderList.textContent, /could not read/i);
 
   localStorage.setItem("cart", JSON.stringify([
     null,
@@ -926,6 +926,47 @@ test("a completed order never becomes a second purchase on retry", () => {
     assert.equal(ctx.localStorage.getItem("orders"), orders);
     assert.equal(ctx.window.location.href, "");
   }
+});
+
+test("mutations leave partially malformed order history intact", () => {
+  const items = [{ id: "p1", qty: 1 }];
+  const pending = { id: "A", status: "Pending", items, total: 40 };
+  const cart = JSON.stringify(items);
+  for (const invalid of [
+    null, { id: "B", items }, { status: "  ", items },
+    { status: "Delivered", items: [...items, { id: "p2", qty: -1 }] },
+    { status: "Paid", items, total: "invalid" },
+  ]) {
+    const orders = JSON.stringify([pending, invalid, { ...pending, id: "C", status: "Delivered" }]);
+    const btn = new FakeElement("button", "checkout-btn");
+    const ctx = loadAppContext({ storageInitial: { orders, cart }, elements: { "checkout-btn": btn } });
+    ctx.context.setupCheckout();
+    for (const act of [
+      () => ctx.context.clearDeliveredOrders(),
+      () => ctx.context.cancelOrder("A"),
+      () => btn.dispatch("click"),
+    ]) {
+      ctx.alerts.length = 0;
+      act();
+      assert.match(ctx.alerts.at(-1), /storage/i);
+      assert.equal(ctx.localStorage.getItem("orders"), orders);
+      assert.equal(ctx.localStorage.getItem("cart"), cart);
+    }
+    const payment = loadPaymentContext({ orders: [pending] });
+    payment.localStorage.setItem("orders", orders);
+    assert.equal(payment.context.processPayment(), false);
+    assert.match(payment.alerts.at(-1), /storage/i);
+    assert.equal(payment.localStorage.getItem("orders"), orders);
+  }
+});
+
+test("clearing history preserves extra fields on retained orders and their items", () => {
+  const kept = { status: "Pending", note: "keep", items: [{ id: "p1", qty: 1, unit: "bag" }] };
+  const orders = JSON.stringify([kept, { status: "Delivered", items: [] }]);
+  const ctx = loadAppContext({ storageInitial: { orders } });
+  ctx.context.clearDeliveredOrders();
+  assert.deepEqual(JSON.parse(ctx.localStorage.getItem("orders")), [kept]);
+  assert.match(ctx.alerts.at(-1), /Removed 1 /);
 });
 
 test("checkout keeps the cart and existing order history when storage cannot be read", () => {

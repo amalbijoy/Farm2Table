@@ -220,7 +220,13 @@
 
     // Payment processing for the exact order bound when the page loaded
     function processPayment() {
-      const orders = getOrders();
+      let orders;
+      try {
+        orders = readOrders();
+      } catch {
+        alert("Could not read your orders. Check browser storage and try again.");
+        return false;
+      }
       const hasBoundOrder =
         activeOrderTotal !== null && (activeOrderId !== null || activeLegacySnapshot !== null);
 
