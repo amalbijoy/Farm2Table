@@ -264,6 +264,42 @@ function saveCart(cart) {
   localStorage.setItem("cart", JSON.stringify(sanitizeCartItems(cart)));
 }
 
+// An empty fallback is safe for rendering only. Never write it back over
+// existing items or a pending checkout ID when storage is unavailable.
+function editCart(change) {
+  let cart;
+  try {
+    cart = readCartState().items;
+  } catch {
+    alert("Could not read the cart. Check browser storage and try again.");
+    return null;
+  }
+  const updated = change(cart);
+  if (!updated) return null;
+  try {
+    saveCart(updated);
+  } catch {
+    alert("Could not save the cart. Check browser storage and try again.");
+    return null;
+  }
+  updateCartCount();
+  return updated;
+}
+
+function adjustCartItem(id, step, allowNew) {
+  return editCart(cart => {
+    const item = cart.find(i => i.id === id);
+    if (!item) {
+      if (!allowNew || step <= 0 || !findProduct(id)) return null;
+      cart.push({ id, qty: step });
+    } else {
+      item.qty += step;
+      if (item.qty <= 0) return cart.filter(i => i.id !== id);
+    }
+    return cart;
+  });
+}
+
 function readOrders() {
   const orders = readStoredValue("orders");
   if (!Array.isArray(orders)) throw new Error("Invalid order history");
@@ -392,12 +428,7 @@ function addToCart(id) {
   const rawQty = qtyField ? (qtyField.value !== undefined ? qtyField.value : qtyField.textContent) : "";
   const qty = toPositiveInt(rawQty) || 1;
 
-  const cart = getCart();
-  const item = cart.find(i => i.id === id);
-  if (item) item.qty += qty;
-  else cart.push({ id, qty });
-  saveCart(cart);
-  updateCartCount();
+  adjustCartItem(id, qty, true);
 }
 
 // Render cart
@@ -459,18 +490,7 @@ function changeCartQty(id, delta) {
   const step = Math.trunc(delta);
   if (step === 0) return;
 
-  let cart = getCart();
-  const item = cart.find(i => i.id === id);
-  if (!item) return;
-
-  item.qty += step;
-  if (item.qty <= 0) {
-    cart = cart.filter(i => i.id !== id);
-  }
-
-  saveCart(cart);
-  updateCartCount();
-  renderCart();
+  if (adjustCartItem(id, step, false)) renderCart();
 }
 
 // Adjusting selected quantity
@@ -490,20 +510,16 @@ function adjustSelectedQty(id, delta) {
 function addSelectedToCart(id) {
   if (!findProduct(id)) return;
   const qty = toPositiveInt(selectedQty[id]) || 1;
-  const cart = getCart();
-  const item = cart.find(i => i.id === id);
-  if (item) item.qty += qty;
-  else cart.push({ id, qty });
-  saveCart(cart);
-  updateCartCount();
+  adjustCartItem(id, qty, true);
 }
 
 // Remove from cart
 function removeFromCart(id) {
-  const cart = getCart().filter(item => item.id !== id);
-  saveCart(cart);
-  updateCartCount();
-  renderCart();
+  const updated = editCart(cart => {
+    const remaining = cart.filter(item => item.id !== id);
+    return remaining.length === cart.length ? null : remaining;
+  });
+  if (updated) renderCart();
 }
 
 // Change quantity
@@ -512,21 +528,8 @@ function changeQty(id, delta) {
   const step = Math.trunc(delta);
   if (step === 0) return;
 
-  let cart = getCart();
-  const item = cart.find(i => i.id === id);
-
-  if (!item && step > 0) {
-    if (!findProduct(id)) return;
-    cart.push({ id, qty: step });
-  } else if (item) {
-    item.qty += step;
-    if (item.qty <= 0) {
-      cart = cart.filter(i => i.id !== id);
-    }
-  }
-
-  saveCart(cart);
-  updateCartCount();
+  const cart = adjustCartItem(id, step, true);
+  if (!cart) return;
 
   // Update qty display in product grid if present
   const qtySpan = document.getElementById(`qty-${id}`);
