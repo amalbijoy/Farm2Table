@@ -147,30 +147,12 @@ function serializeOrderItems(items) {
   return JSON.stringify(sanitizeCartItems(items));
 }
 
-function matchesLegacySnapshot(order, snapshot) {
-  if (!order || typeof order !== "object" || !snapshot) return false;
-  if (typeof order.id === "string" && order.id.trim() !== "") return false;
-  return (
-    serializeOrderItems(order.items) === snapshot.itemsKey &&
-    calculateOrderTotal(order) === snapshot.total
-  );
-}
-
 function createLegacyOrderSnapshot(order, index, orders) {
-  const base = {
-    index,
-    itemsKey: serializeOrderItems(order ? order.items : []),
-    total: calculateOrderTotal(order),
-  };
-  const duplicateCount = Array.isArray(orders)
-    ? orders.filter(o => matchesLegacySnapshot(o, base)).length
-    : 1;
-  return {
-    index: base.index,
-    itemsKey: base.itemsKey,
-    total: base.total,
-    duplicateCount,
-  };
+  // Legacy rows can share the same items and price. Keep all identifying
+  // fields, and only trust an ambiguous index while history is unchanged.
+  const key = JSON.stringify(order);
+  const duplicates = orders.filter(row => JSON.stringify(row) === key).length;
+  return { index, key, history: duplicates > 1 ? JSON.stringify(orders) : null };
 }
 
 function findOrderIndexById(orders, orderId) {
@@ -182,24 +164,16 @@ function findOrderIndexById(orders, orderId) {
 
 function findLegacyOrderIndex(orders, snapshot) {
   if (!Array.isArray(orders) || !snapshot) return -1;
-  if (
-    Number.isInteger(snapshot.index) &&
-    snapshot.index >= 0 &&
-    snapshot.index < orders.length &&
-    matchesLegacySnapshot(orders[snapshot.index], snapshot)
-  ) {
-    return snapshot.index;
+  if (snapshot.history !== null) {
+    return JSON.stringify(orders) === snapshot.history ? snapshot.index : -1;
   }
-  if (snapshot.duplicateCount !== 1) {
-    return -1;
-  }
-  const matches = [];
+  let match = -1;
   for (let i = 0; i < orders.length; i++) {
-    if (matchesLegacySnapshot(orders[i], snapshot)) {
-      matches.push(i);
-    }
+    if (JSON.stringify(orders[i]) !== snapshot.key) continue;
+    if (match !== -1) return -1;
+    match = i;
   }
-  return matches.length === 1 ? matches[0] : -1;
+  return match;
 }
 
 function getPendingOrderIndex(orders) {
@@ -280,24 +254,26 @@ function getCart() {
   }
 }
 
-function saveCart(cart) {
-  localStorage.setItem("cart", JSON.stringify(validatedCartItems(cart)));
+function saveCart(cart, state = {}) {
+  const items = validatedCartItems(cart);
+  const staged = state.checkoutId || state.retiredCheckoutId;
+  localStorage.setItem("cart", JSON.stringify(staged ? { ...state, items } : items));
 }
 
 // An empty fallback is safe for rendering only. Never write it back over
 // existing items or a pending checkout ID when storage is unavailable.
 function editCart(change) {
-  let cart;
+  let state;
   try {
-    cart = readCartState().items;
+    state = readCartState();
   } catch {
     alert("Could not read the cart. Check browser storage and try again.");
     return null;
   }
-  const updated = change(cart);
+  const updated = change(state.items);
   if (!updated) return null;
   try {
-    saveCart(updated);
+    saveCart(updated, state);
   } catch {
     alert("Could not save the cart. Check browser storage and try again.");
     return null;
@@ -621,7 +597,9 @@ function checkout() {
     return;
   } else if (existing.status !== "Pending" || calculateOrderTotal(existing) !== total ||
              serializeOrderItems(existing.items) !== serializeOrderItems(items)) {
-    alert("This order has changed. Review your orders and cart before continuing.");
+    alert(existing.status === "Pending"
+      ? "Your cart differs from the pending order. Restore the original items or cancel that order first."
+      : "This order has changed. Review your orders and cart before continuing.");
     return;
   }
 

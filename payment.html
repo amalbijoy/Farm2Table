@@ -173,8 +173,22 @@
       }
     }
 
-    function bindOrder(order, index, orders) {
+    function payableTotal(order) {
+      if (!order.items.length || order.items.some(item => !findProduct(item.id))) return null;
       const total = calculateOrderTotal(order);
+      return Number.isFinite(total) && total > 0 ? total : null;
+    }
+
+    function bindOrder(order, index, orders) {
+      const total = payableTotal(order);
+      if (total === null) {
+        resetActiveOrder();
+        document.getElementById("cart-total").textContent = "Unavailable";
+        const button = document.getElementById("pay-btn");
+        button.disabled = true;
+        button.textContent = "Order unavailable";
+        return null;
+      }
       activeOrderTotal = total;
       activeOrderItemsKey = serializeOrderItems(order.items);
       if (typeof order.id === "string" && order.id.trim() !== "") {
@@ -265,7 +279,12 @@
         return false;
       }
 
-      const currentTotal = calculateOrderTotal(targetOrder);
+      const currentTotal = payableTotal(targetOrder);
+      if (currentTotal === null) {
+        bindOrder(targetOrder, targetIndex, orders);
+        alert("Cannot verify the items or total. Please review your order.");
+        return false;
+      }
       const currentItemsKey = serializeOrderItems(targetOrder.items);
       if (currentTotal !== activeOrderTotal || currentItemsKey !== activeOrderItemsKey) {
         bindOrder(targetOrder, targetIndex, orders);
