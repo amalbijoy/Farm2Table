@@ -311,6 +311,31 @@ test("adding a product does not overwrite malformed storage", () => {
   }
 });
 
+test("cart edits and checkout preserve malformed siblings and staged IDs", () => {
+  const good = { id: "p1", qty: 1 };
+  for (const bad of [null, { id: "p2", qty: "two" }, { id: "p2", qty: 0 },
+                     { id: "missing", qty: 1 }, { ...good }]) {
+    const items = [good, bad];
+    for (const value of [items, { items, checkoutId: "prior" }]) {
+      const cart = JSON.stringify(value);
+      const ctx = loadAppContext({ storageInitial: { cart } });
+      const btn = new FakeElement("button");
+      const page = loadAppContext({ elements: { "checkout-btn": btn },
+                                    extraGlobals: { localStorage: ctx.localStorage } });
+      page.context.setupCheckout();
+      for (const edit of [() => page.context.addSelectedToCart("p2"),
+                          () => page.context.changeCartQty("p1", 1),
+                          () => page.context.removeFromCart("p1"), () => btn.dispatch("click")]) {
+        page.alerts.length = 0;
+        edit();
+        assert.equal(ctx.localStorage.getItem("cart"), cart);
+        assert.equal(ctx.localStorage.getItem("orders"), null);
+        assert.match(page.alerts.at(-1), /storage/i);
+      }
+    }
+  }
+});
+
 test("quantity selection, addToCart, changeCartQty, and currency formatting behave correctly", () => {
   const qtySpan = new FakeElement("span", "qty-p1");
   qtySpan.textContent = "1";
@@ -752,6 +777,33 @@ test("payment.html ?orderId targets a specific pending order and does not fall b
   assert.equal(vm.runInContext("getOrders()[1].status", missingTarget.context), "Pending");
 });
 
+test("blank and repeated payment targets never select another pending order", () => {
+  const orders = ["A", "B"].map(id => ({ id, status: "Pending", items: [], total: 40 }));
+  for (const extraGlobals of [{}, { URLSearchParams: undefined }]) {
+    for (const search of ["?orderId=", "?orderId", "?x=1&orderId=%20+", "?orderId=A&orderId=B"]) {
+      const page = loadPaymentContext({ orders, search, extraGlobals });
+      assert.equal(page.cartTotalEl.textContent, "₹0.00");
+      assert.equal(page.payBtn.disabled, true);
+      assert.equal(page.context.processPayment(), false);
+      assert.equal(page.localStorage.getItem("orders"), JSON.stringify(orders));
+    }
+  }
+});
+
+test("duplicate IDs block mutations even if the duplicate appeared after loading", () => {
+  const order = { id: "12", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" };
+  for (const id of ["12", 12]) {
+    const orders = JSON.stringify([order, { ...order, id, total: 500 }]);
+    const ctx = loadPaymentContext({ orders: [order], search: "?orderId=12" });
+    ctx.localStorage.setItem("orders", orders);
+    ctx.context.cancelOrder("12");
+    assert.equal(ctx.localStorage.getItem("orders"), orders);
+    assert.equal(ctx.context.processPayment(), false);
+    assert.equal(ctx.localStorage.getItem("orders"), orders);
+    assert.throws(() => ctx.context.saveOrders(JSON.parse(orders)), /duplicate/i);
+  }
+});
+
 test("setupCheckout assigns unique order IDs and navigates with orderId query param", () => {
   const checkoutBtn = new FakeElement("button", "checkout-btn");
   const countEl = new FakeElement("span", "cart-count");
@@ -913,6 +965,41 @@ test("reviewing a cancelled partial checkout permits one new order after a reloa
   assert.notEqual(orders[1].id, oldId);
   assert.equal(orders[1].total, 40);
   assert.equal(reviewed.window.location.href, "payment.html?orderId=" + orders[1].id);
+});
+
+test("clearing a cancelled checkout retires its ID and still requires review after reload", () => {
+  const items = [{ id: "p1", qty: 1 }];
+  const id = "uuid-fixed-1234"; // also the first candidate from the mock ID generator
+  const cart = JSON.stringify({ items, checkoutId: id });
+  const orders = JSON.stringify([{ id, items, status: "Cancelled", total: 40 }]);
+  const ctx = loadAppContext({ storageInitial: { cart, orders } });
+  const storage = ctx.localStorage;
+  const write = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (key === "cart") throw new Error("cart write failed");
+    write(key, value);
+  };
+  ctx.context.clearDeliveredOrders();
+  assert.equal(storage.getItem("orders"), orders);
+  assert.equal(storage.getItem("cart"), cart);
+  assert.match(ctx.alerts.at(-1), /storage/i);
+
+  storage.setItem = write;
+  ctx.context.clearDeliveredOrders();
+  assert.equal(storage.getItem("orders"), "[]");
+  const reload = () => loadAppContext({ extraGlobals: { localStorage: storage } });
+  const first = reload();
+  first.context.checkout();
+  assert.match(first.alerts.at(-1), /review/i);
+  assert.equal(storage.getItem("orders"), "[]");
+  assert.equal(first.window.location.href, "");
+  assert.deepEqual(Array.from(first.context.getCart(), i => i.id), ["p1"]);
+  const second = reload();
+  second.context.checkout();
+  const created = JSON.parse(storage.getItem("orders"));
+  assert.equal(created.length, 1);
+  assert.notEqual(created[0].id, id);
+  assert.equal(second.window.location.href, "payment.html?orderId=" + created[0].id);
 });
 
 test("a completed order never becomes a second purchase on retry", () => {

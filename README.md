@@ -56,6 +56,8 @@ All payments and refunds are simulated in the browser. If storage fails during c
 
 If you cancel that pending order, the first checkout attempt releases its old ID and leaves your items in the cart. Review the cart and click Checkout again to create a separate order. If cancellation cannot read order history, it leaves the order unchanged and prompts you to retry.
 
+Clearing history also retires any matching checkout ID before removing the order. The next checkout still requires review. Cart writes stop if any stored item is invalid, and order changes stop if multiple records share an ID. A payment link with an empty or repeated order ID disables payment. Only a visit without an order ID can select the latest pending order automatically.
+
 Unpaid orders can be cancelled before payment. Paid orders can be cancelled for up to four hours from the recorded payment time, including the four-hour mark. Older paid orders without a verifiable timestamp remain visible with cancellation disabled.
 
 ## Development
