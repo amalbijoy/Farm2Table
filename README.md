@@ -54,6 +54,8 @@ Names, prices, images, ratings, delivery states, and order information are sampl
 
 All payments and refunds are simulated in the browser. If storage fails during checkout, retry with the same cart. The saved checkout ID lets the app resume the pending order after a reload.
 
+Cart edits preserve an unfinished checkout. Restore the original items to resume it, or cancel the pending order before checking out with different items. Payment requires a nonempty order with known products and a positive total. For legacy orders without IDs, the app checks the whole stored row. If identical rows make a selection ambiguous and the history changes, review the refreshed list before acting.
+
 If you cancel that pending order, the first checkout attempt releases its old ID and leaves your items in the cart. Review the cart and click Checkout again to create a separate order. If cancellation cannot read order history, it leaves the order unchanged and prompts you to retry.
 
 Clearing history also retires any matching checkout ID before removing the order. The next checkout still requires review. Cart writes stop if any stored item is invalid, and order changes stop if multiple records share an ID. A payment link with an empty or repeated order ID disables payment. Only a visit without an order ID can select the latest pending order automatically.

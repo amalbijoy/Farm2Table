@@ -631,6 +631,44 @@ test("payment.html handles legacy orders without id safely when another pending 
   assert.equal(vm.runInContext("getOrders()[0].status", deliveryCtx.context), "Cancelled");
 });
 
+test("an old cancel button cannot target a legacy sibling after history changes", () => {
+  const order = { items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" };
+  for (const sibling of [order, { ...order, note: "second" }]) {
+    const list = new FakeElement("div", "order-list");
+    const ctx = loadAppContext({
+      storageInitial: { orders: JSON.stringify([order, sibling]) },
+      elements: { "order-list": list },
+    });
+    ctx.context.renderOrders();
+    const stale = list.querySelectorAll("button")[0];
+    const remaining = JSON.stringify([sibling]);
+    ctx.localStorage.setItem("orders", remaining);
+    stale.dispatch("click");
+    assert.equal(ctx.localStorage.getItem("orders"), remaining);
+    assert.match(ctx.alerts.at(-1), /no longer available/i);
+    list.querySelector("button").dispatch("click");
+    assert.equal(ctx.context.getOrders()[0].status, "Cancelled");
+  }
+});
+
+test("unpriced, empty and zero-total orders cannot be paid, even after loading", () => {
+  const good = { id: "P", items: [{ id: "p1", qty: 1 }], status: "Pending" };
+  const unknown = { id: "discontinued", qty: 2 };
+  for (const order of [{ ...good, items: [] }, { ...good, items: [unknown] },
+                       { ...good, items: [...good.items, unknown] }, { ...good, total: 0 }]) {
+    for (const initial of [good, order]) {
+      const ctx = loadPaymentContext({ orders: [initial], search: "?orderId=P" });
+      const history = JSON.stringify([order]);
+      ctx.localStorage.setItem("orders", history);
+      assert.equal(ctx.context.processPayment(), false);
+      assert.equal(ctx.context.processPayment(), false);
+      assert.equal(ctx.payBtn.disabled, true);
+      assert.match(ctx.cartTotalEl.textContent, /unavailable/i);
+      assert.equal(ctx.localStorage.getItem("orders"), history);
+    }
+  }
+});
+
 test("payment.html refuses payment and refreshes UI when bound order is cancelled, paid, removed, or modified", () => {
   // 1. Target order cancelled before Pay Now
   const cancelled = loadPaymentContext({
@@ -916,6 +954,23 @@ test("checkout retries survive failed writes, reloads and identical future purch
     assert.equal(later.length, 2);
     assert.notEqual(later[0].id, later[1].id);
   }
+});
+
+test("editing and undoing a partial checkout reuses its order across reloads", () => {
+  const items = [{ id: "p1", qty: 1 }];
+  const cart = JSON.stringify({ items, checkoutId: "saved" });
+  const orders = JSON.stringify([{ id: "saved", items, status: "Pending", total: 40 }]);
+  const first = loadAppContext({ storageInitial: { cart, orders } });
+  first.context.changeCartQty("p1", 1);
+  first.context.checkout();
+  assert.equal(first.localStorage.getItem("orders"), orders);
+  assert.equal(first.window.location.href, "");
+  const next = loadAppContext({ extraGlobals: { localStorage: first.localStorage } });
+  next.context.changeCartQty("p1", -1);
+  next.context.checkout();
+  assert.equal(first.localStorage.getItem("orders"), orders);
+  assert.equal(first.localStorage.getItem("cart"), "[]");
+  assert.equal(next.window.location.href, "payment.html?orderId=saved");
 });
 
 test("reviewing a cancelled partial checkout permits one new order after a reload", () => {
