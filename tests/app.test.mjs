@@ -1070,6 +1070,28 @@ test("a completed order never becomes a second purchase on retry", () => {
   }
 });
 
+test("a cart rebuilt after payment can check out with a new ID after review", () => {
+  const original = [{ id: "p1", qty: 1 }];
+  for (const status of ["Paid", "Delivered"]) {
+    const cart = JSON.stringify({ items: original, checkoutId: "prior" });
+    const orders = JSON.stringify([{ id: "prior", status, items: original, total: 40 }]);
+    const ctx = loadAppContext({ storageInitial: { cart, orders } });
+    ctx.context.removeFromCart("p1");
+    ctx.context.addToCart("p5");
+    ctx.context.checkout();
+    assert.equal(ctx.localStorage.getItem("orders"), orders);
+    assert.match(ctx.alerts.at(-1), /review/i);
+    const next = loadAppContext({ extraGlobals: { localStorage: ctx.localStorage } });
+    next.context.checkout();
+    const saved = next.context.getOrders();
+    assert.equal(saved.length, 2);
+    assert.equal(saved[0].status, status);
+    assert.notEqual(saved[1].id, "prior");
+    assert.equal(saved[1].items[0].id, "p5");
+    assert.equal(next.window.location.href, "payment.html?orderId=" + saved[1].id);
+  }
+});
+
 test("mutations leave partially malformed order history intact", () => {
   const items = [{ id: "p1", qty: 1 }];
   const pending = { id: "A", status: "Pending", items, total: 40 };
