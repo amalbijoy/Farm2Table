@@ -617,14 +617,15 @@ function checkout() {
 
 function setupCheckout() {
   const btn = document.getElementById("checkout-btn");
-  if (!btn) return;
   window.addEventListener("storage", event => {
     if (event.key !== "cart" && event.key !== null) return;
+    updateCartCount();
+    if (!btn) return;
     const previous = displayedCart;
     renderCart();
-    updateCartCount();
     if (displayedCart !== previous) cartNeedsReview = true;
   });
+  if (!btn) return;
   btn.addEventListener("click", () => {
     try {
       checkout();
