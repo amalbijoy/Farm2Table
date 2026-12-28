@@ -438,6 +438,21 @@ function loadPaymentContext({
   return { ...ctx, cartTotalEl, payBtn, radio };
 }
 
+test("cart badges follow cart edits and storage clears on pages without checkout", () => {
+  const badge = new FakeElement("span", "cart-count");
+  const ctx = loadAppContext({ elements: { "cart-count": badge } });
+  ctx.document.dispatch("DOMContentLoaded");
+  assert.equal(badge.textContent, "0");
+  ctx.localStorage.setItem("cart", JSON.stringify([{ id: "p1", qty: 2 }]));
+  ctx.window.dispatch("storage", { key: "orders" });
+  assert.equal(badge.textContent, "0");
+  ctx.window.dispatch("storage", { key: "cart" });
+  assert.equal(badge.textContent, "2");
+  ctx.localStorage.clear();
+  ctx.window.dispatch("storage", { key: null });
+  assert.equal(badge.textContent, "0");
+});
+
 test("a stale checkout refreshes the cart and requires review, even for equal totals", () => {
   for (const notify of [true, false]) {
     for (const item of [{ id: "p5", qty: 1 }, { id: "p10", qty: 1 }]) {
@@ -813,6 +828,22 @@ test("payment.html ?orderId targets a specific pending order and does not fall b
   assert.equal(vm.runInContext("processPayment()", missingTarget.context), false);
   assert.match(missingTarget.alerts.at(-1), /No pending order/i);
   assert.equal(vm.runInContext("getOrders()[1].status", missingTarget.context), "Pending");
+});
+
+test("payment uses only a real query to select an order, ignoring fragment parameters", () => {
+  const orders = [
+    { id: "A", items: [{ id: "p1", qty: 1 }], total: 40, status: "Pending" },
+    { id: "B", items: [{ id: "p5", qty: 1 }], total: 500, status: "Pending" },
+  ];
+  for (const extraGlobals of [{}, { URLSearchParams: undefined }]) {
+    const latest = loadPaymentContext({ orders, href: "payment.html#section?orderId=A", extraGlobals });
+    assert.equal(latest.cartTotalEl.textContent, "₹500.00");
+    assert.equal(latest.context.processPayment(), true);
+    const saved = JSON.parse(latest.localStorage.getItem("orders"));
+    assert.deepEqual(saved.map(order => order.status), ["Pending", "Paid"]);
+    const targeted = loadPaymentContext({ orders, href: "payment.html?orderId=A#?orderId=B", extraGlobals });
+    assert.equal(targeted.cartTotalEl.textContent, "₹40.00");
+  }
 });
 
 test("blank and repeated payment targets never select another pending order", () => {
