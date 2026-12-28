@@ -123,6 +123,7 @@ function generateOrderId(existingOrders) {
 // preparing to update an unrelated order. Legacy orders may lack an ID or total.
 function validateOrders(orders) {
   if (!Array.isArray(orders)) throw new Error("Invalid order history");
+  const ids = new Set();
   for (const order of orders) {
     if (!order || typeof order.status !== "string" || !order.status.trim() ||
         !Array.isArray(order.items) ||
@@ -133,6 +134,11 @@ function validateOrders(orders) {
         (order.total !== undefined && (!Number.isFinite(order.total) || order.total < 0)) ||
         (order.paidAt !== undefined && (!Number.isSafeInteger(order.paidAt) || order.paidAt < 0))) {
       throw new Error("Invalid stored order");
+    }
+    if (order.id !== undefined) {
+      const id = String(order.id);
+      if (ids.has(id)) throw new Error("Duplicate order ID");
+      ids.add(id);
     }
   }
 }
@@ -237,26 +243,45 @@ function createQtyControls(labelPrefix, qtyValue, qtyId, onDecrease, onIncrease)
   return controls;
 }
 
-// Storage helpers
-function readCartState() {
+// Display may omit a damaged row. Edits and checkout must retain every row.
+function readStoredCart() {
   const value = readStoredValue("cart");
-  if (Array.isArray(value)) return { items: sanitizeCartItems(value), checkoutId: null };
-  if (value && Array.isArray(value.items) && typeof value.checkoutId === "string" && value.checkoutId.trim()) {
-    return { items: sanitizeCartItems(value.items), checkoutId: value.checkoutId };
+  if (Array.isArray(value)) return { items: value };
+  if (value && Array.isArray(value.items)) {
+    const { checkoutId, retiredCheckoutId } = value;
+    if (typeof checkoutId === "string" && checkoutId.trim() && retiredCheckoutId === undefined) return value;
+    if (typeof retiredCheckoutId === "string" && retiredCheckoutId.trim() && checkoutId === undefined) return value;
   }
   throw new Error("Invalid stored cart");
 }
 
+function validatedCartItems(items) {
+  const ids = new Set();
+  return items.map(item => {
+    const qty = toPositiveInt(item?.qty);
+    if (!Number.isSafeInteger(qty) || !findProduct(item?.id) || ids.has(item.id)) {
+      throw new Error("Invalid stored cart item");
+    }
+    ids.add(item.id);
+    return { ...item, qty };
+  });
+}
+
+function readCartState() {
+  const cart = readStoredCart();
+  return { ...cart, items: validatedCartItems(cart.items) };
+}
+
 function getCart() {
   try {
-    return readCartState().items;
+    return sanitizeCartItems(readStoredCart().items);
   } catch {
     return [];
   }
 }
 
 function saveCart(cart) {
-  localStorage.setItem("cart", JSON.stringify(sanitizeCartItems(cart)));
+  localStorage.setItem("cart", JSON.stringify(validatedCartItems(cart)));
 }
 
 // An empty fallback is safe for rendering only. Never write it back over
@@ -553,7 +578,7 @@ function changeQty(id, delta) {
 // a reload can then reuse the exact order, even if clearing the cart failed.
 function checkout() {
   const cart = readCartState();
-  const items = cart.items.filter(item => Boolean(findProduct(item.id)));
+  const items = cart.items;
   // The storage event may still be queued when the user clicks Checkout.
   if (cartNeedsReview || (displayedCart !== null && displayedCart !== serializeOrderItems(items))) {
     renderCart();
@@ -568,6 +593,14 @@ function checkout() {
   }
 
   const orders = readOrders();
+  if (cart.retiredCheckoutId) {
+    // Cleanup removed the previous order. Keep the same review step after
+    // reload and exclude the retired ID even if the generator repeats it.
+    const checkoutId = generateOrderId([...orders, { id: cart.retiredCheckoutId }]);
+    localStorage.setItem("cart", JSON.stringify({ items, checkoutId }));
+    alert("The previous order was cleared. Review your cart and check out again to place a new order.");
+    return;
+  }
   const total = calculateItemsTotal(items);
   const orderId = cart.checkoutId || generateOrderId(orders);
   if (!cart.checkoutId) {
@@ -763,7 +796,18 @@ function clearDeliveredOrders() {
   try {
     orders = readOrders();
     before = orders.length;
-    orders = orders.filter(o => o.status !== "Delivered" && o.status !== "Cancelled");
+    const removable = o => o.status === "Delivered" || o.status === "Cancelled";
+    if (orders.some(o => o.id && removable(o))) {
+      const cart = readStoredCart();
+      if (cart.checkoutId && orders.some(o => o.id === cart.checkoutId && removable(o))) {
+        // Retire the active ID before its history disappears. A failed cart
+        // write must leave the original order available for a safe retry.
+        localStorage.setItem("cart", JSON.stringify({
+          items: cart.items, retiredCheckoutId: cart.checkoutId,
+        }));
+      }
+    }
+    orders = orders.filter(o => !removable(o));
     saveOrders(orders);
   } catch {
     alert("Order history could not be cleared. Check browser storage and try again.");

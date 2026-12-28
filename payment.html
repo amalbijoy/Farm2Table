@@ -132,9 +132,13 @@
       }
       if (!search) return null;
 
+      // Only an absent parameter permits the legacy latest-order fallback.
+      // A blank or ambiguous target is an invalid selection.
       let orderId = null;
       if (typeof URLSearchParams === "function") {
-        orderId = new URLSearchParams(search).get("orderId");
+        const ids = new URLSearchParams(search).getAll("orderId");
+        if (ids.length > 1) return "";
+        if (ids.length === 1) orderId = ids[0];
       } else {
         const trimmed = search.startsWith("?") ? search.slice(1) : search;
         for (const pair of trimmed.split("&")) {
@@ -144,15 +148,15 @@
           const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
           try {
             if (decodeURIComponent(rawKey.replace(/\+/g, " ")) === "orderId") {
+              if (orderId !== null) return "";
               orderId = decodeURIComponent(rawVal.replace(/\+/g, " "));
-              break;
             }
           } catch {
-            // Ignore malformed percent-encoding
+            return "";
           }
         }
       }
-      return typeof orderId === "string" && orderId.trim() !== "" ? orderId : null;
+      return orderId === null || orderId.trim() ? orderId : "";
     }
 
     function resetActiveOrder() {
@@ -188,6 +192,9 @@
     function loadCartTotal() {
       const orders = getOrders();
       const requestedOrderId = getRequestedOrderId();
+      const payButton = document.getElementById("pay-btn");
+      payButton.disabled = requestedOrderId === "";
+      payButton.textContent = payButton.disabled ? "Invalid order ID" : "Pay Now";
       let targetIndex = -1;
 
       if (requestedOrderId !== null) {
