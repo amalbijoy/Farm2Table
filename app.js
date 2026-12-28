@@ -273,6 +273,14 @@ function editCart(change) {
   const updated = change(state.items);
   if (!updated) return null;
   try {
+    if (state.checkoutId) {
+      const prior = readOrders().find(order => order.id === state.checkoutId);
+      if (prior && (prior.status === "Paid" || prior.status === "Delivered")) {
+        // Another tab may have finished payment after the cart clear failed.
+        // Editing now starts a separate purchase that still requires review.
+        state = { retiredCheckoutId: state.checkoutId };
+      }
+    }
     saveCart(updated, state);
   } catch {
     alert("Could not save the cart. Check browser storage and try again.");
@@ -570,11 +578,10 @@ function checkout() {
 
   const orders = readOrders();
   if (cart.retiredCheckoutId) {
-    // Cleanup removed the previous order. Keep the same review step after
-    // reload and exclude the retired ID even if the generator repeats it.
+    // Keep the review step after reload and exclude the retired ID.
     const checkoutId = generateOrderId([...orders, { id: cart.retiredCheckoutId }]);
     localStorage.setItem("cart", JSON.stringify({ items, checkoutId }));
-    alert("The previous order was cleared. Review your cart and check out again to place a new order.");
+    alert("The previous checkout has ended. Review your cart and check out again to place a new order.");
     return;
   }
   const total = calculateItemsTotal(items);
