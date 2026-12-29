@@ -229,11 +229,12 @@ function readStoredCart() {
   throw new Error("Invalid stored cart");
 }
 
-function validatedCartItems(items) {
+function validatedCartItems(items, allowUnavailable = false) {
   const ids = new Set();
   return items.map(item => {
     const qty = toPositiveInt(item?.qty);
-    if (!Number.isSafeInteger(qty) || !findProduct(item?.id) || ids.has(item.id)) {
+    if (!Number.isSafeInteger(qty) || typeof item?.id !== "string" || !item.id.trim() ||
+        ids.has(item.id) || (!allowUnavailable && !findProduct(item.id))) {
       throw new Error("Invalid stored cart item");
     }
     ids.add(item.id);
@@ -241,9 +242,9 @@ function validatedCartItems(items) {
   });
 }
 
-function readCartState() {
+function readCartState(allowUnavailable = false) {
   const cart = readStoredCart();
-  return { ...cart, items: validatedCartItems(cart.items) };
+  return { ...cart, items: validatedCartItems(cart.items, allowUnavailable) };
 }
 
 function getCart() {
@@ -254,20 +255,20 @@ function getCart() {
   }
 }
 
-function saveCart(cart, state = {}) {
-  const items = validatedCartItems(cart);
+function saveCart(cart, state = {}, allowUnavailable = false) {
+  const items = validatedCartItems(cart, allowUnavailable);
   const staged = state.checkoutId || state.retiredCheckoutId;
   localStorage.setItem("cart", JSON.stringify(staged ? { ...state, items } : items));
 }
 
 // An empty fallback is safe for rendering only. Never write it back over
 // existing items or a pending checkout ID when storage is unavailable.
-function editCart(change) {
+function editCart(change, allowUnavailable = false) {
   let state;
   try {
-    state = readCartState();
+    state = readCartState(allowUnavailable);
   } catch {
-    alert("Could not read the cart. Check browser storage and try again.");
+    alert("Could not read the cart. Remove unavailable items on the cart page or check browser storage.");
     return null;
   }
   const updated = change(state.items);
@@ -281,7 +282,7 @@ function editCart(change) {
         state = { retiredCheckoutId: state.checkoutId };
       }
     }
-    saveCart(updated, state);
+    saveCart(updated, state, allowUnavailable);
   } catch {
     alert("Could not save the cart. Check browser storage and try again.");
     return null;
@@ -448,7 +449,9 @@ function renderCart() {
   const totalEl = document.getElementById("cart-total");
   if (!list || !totalEl) return;
 
-  const cart = getCart().filter(item => Boolean(findProduct(item.id)));
+  const cart = getCart();
+  const checkoutButton = document.getElementById("checkout-btn");
+  if (checkoutButton) checkoutButton.disabled = cart.some(item => !findProduct(item.id));
   displayedCart = serializeOrderItems(cart);
   list.textContent = "";
   if (cart.length === 0) {
@@ -462,6 +465,30 @@ function renderCart() {
   let totalPaise = 0;
   cart.forEach(item => {
     const p = findProduct(item.id);
+    if (!p) {
+      const row = document.createElement("div");
+      row.className = "cart-item";
+      row.textContent = `Unavailable item (${item.id}) × ${item.qty}. Excluded from total. `;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn secondary small";
+      remove.textContent = "Remove unavailable item";
+      remove.addEventListener("click", () => {
+        // Only this explicit action may edit a cart with unknown products.
+        // Never remove an item the customer has not reviewed.
+        editCart(items => {
+          if (serializeOrderItems(items) !== serializeOrderItems(cart)) {
+            alert("Your cart changed. Review the current items before removing anything.");
+            return null;
+          }
+          return items.filter(entry => entry.id !== item.id);
+        }, true);
+        renderCart();
+      });
+      row.appendChild(remove);
+      list.appendChild(row);
+      return;
+    }
     const lineTotalPaise = Math.round(p.price * 100) * item.qty;
     totalPaise += lineTotalPaise;
 
@@ -714,10 +741,10 @@ function renderOrders() {
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
       cancelBtn.className = "btn secondary small";
-      cancelBtn.textContent = "Cancel Order";
+      cancelBtn.textContent = order.status === "Paid" ? "Cancel and refund" : "Cancel Order";
       cancelBtn.addEventListener("click", () => {
         if (order.id) {
-          cancelOrder(order.id);
+          cancelOrder(order.id, order);
         } else {
           cancelLegacyOrder(createLegacyOrderSnapshot(order, index, orders));
         }
@@ -744,7 +771,7 @@ function cancelStoredOrder(findIndex) {
   const order = orders[index];
   if (!order) {
     renderOrders();
-    alert("The order is no longer available. Review your updated orders.");
+    alert("The order changed or is no longer available. Review your updated orders.");
     return;
   }
   const blocked = cancellationBlock(order);
@@ -767,8 +794,13 @@ function cancelStoredOrder(findIndex) {
   alert("Order " + label + " has been cancelled." + (paid ? " The mock payment was refunded." : ""));
 }
 
-function cancelOrder(orderId) {
-  cancelStoredOrder(orders => findOrderIndexById(orders, orderId));
+function cancelOrder(orderId, displayedOrder) {
+  cancelStoredOrder(orders => {
+    const index = findOrderIndexById(orders, orderId);
+    // The storage event may still be queued when a user clicks Cancel.
+    if (displayedOrder && JSON.stringify(orders[index]) !== JSON.stringify(displayedOrder)) return -1;
+    return index;
+  });
 }
 
 function cancelLegacyOrder(snapshot) {
@@ -812,6 +844,11 @@ if (typeof document !== "undefined") {
     renderCart();
     setupCheckout();
     renderOrders();
+    if (document.getElementById("order-list")) {
+      window.addEventListener("storage", event => {
+        if (event.key === "orders" || event.key === null) renderOrders();
+      });
+    }
 
     const clearBtn = document.getElementById("clear-orders-btn");
     if (clearBtn) {
