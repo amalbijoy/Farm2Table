@@ -52,6 +52,8 @@ http://localhost:8000/
 
 Names, prices, images, ratings, delivery states, and order information are sample/prototype data.
 
+Unavailable products appear in the cart with a removal button. Remove them individually to resume checkout. The payment screen shows product names and quantities, so an equal-price substitution is visible before a second payment attempt. Delivery updates when another tab changes an order. If you click an outdated cancellation button, review the refreshed order before retrying.
+
 All payments and refunds are simulated in the browser. If storage fails during checkout, retry with the same cart. The saved checkout ID lets the app resume the pending order after a reload.
 
 Cart edits preserve an unfinished checkout. Restore the original items to resume it, or cancel the pending order before checking out with different items. If another tab already completed payment, editing the cart starts a separate purchase after review. Payment requires a nonempty order with known products and a positive total. For legacy orders without IDs, the app checks the whole stored row. If identical rows make a selection ambiguous and the history changes, review the refreshed list before acting.

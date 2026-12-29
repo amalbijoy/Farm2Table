@@ -104,6 +104,8 @@
       </div>
     </fieldset>
 
+    <h2>Order items</h2>
+    <ul id="order-items" aria-live="polite"></ul>
     <div class="balance">Your Order Total: <span id="cart-total">₹0.00</span></div>
     <button type="button" id="pay-btn" class="btn">Pay Now</button>
   </main>
@@ -176,7 +178,20 @@
       return Number.isFinite(total) && total > 0 ? total : null;
     }
 
+    function displayOrderItems(items) {
+      const list = document.getElementById("order-items");
+      list.textContent = "";
+      for (const item of items) {
+        const row = document.createElement("li");
+        const product = findProduct(item.id);
+        const name = product ? product.title : `Unavailable item (${item.id})`;
+        row.textContent = `${name} × ${item.qty}`;
+        list.appendChild(row);
+      }
+    }
+
     function bindOrder(order, index, orders) {
+      displayOrderItems(order.items);
       const total = payableTotal(order);
       if (total === null) {
         resetActiveOrder();
@@ -218,6 +233,7 @@
       }
 
       if (targetIndex < 0) {
+        displayOrderItems([]);
         resetActiveOrder();
         updateDisplayedTotal(0);
         return 0;
@@ -285,7 +301,7 @@
       const currentItemsKey = serializeOrderItems(targetOrder.items);
       if (currentTotal !== activeOrderTotal || currentItemsKey !== activeOrderItemsKey) {
         bindOrder(targetOrder, targetIndex, orders);
-        alert("The displayed order was modified before payment. Please review the updated total before paying.");
+        alert("The displayed order was modified before payment. Please review the updated items and total before paying.");
         return false;
       }
 

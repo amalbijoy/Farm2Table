@@ -423,6 +423,7 @@ function loadPaymentContext({
   const ctx = loadAppContext({
     storageInitial: { orders: JSON.stringify(orders) },
     elements: {
+      "order-items": new FakeElement("ul", "order-items"),
       "cart-total": cartTotalEl,
       "pay-btn": payBtn,
     },
@@ -494,6 +495,7 @@ test("checkout stores order total and payment.html charges the pending order acc
     elements: {
       "checkout-btn": checkoutBtn,
       "cart-count": countEl,
+      "order-items": new FakeElement("ul", "order-items"),
       "cart-total": cartTotalEl,
       "pay-btn": payBtn,
     },
@@ -764,11 +766,16 @@ test("payment.html refuses payment and refreshes UI when bound order is cancelle
     ],
     href: "payment.html?orderId=ord-swap",
   });
+  const review = swapped.document.getElementById("order-items");
+  assert.match(review.textContent, /Tomatoes .* × 1/);
   swapped.localStorage.setItem("orders", JSON.stringify([
     { id: "ord-swap", items: [{ id: "p10", qty: 1 }], total: 40, status: "Pending" },
   ]));
   assert.equal(vm.runInContext("processPayment()", swapped.context), false);
   assert.match(swapped.alerts.at(-1), /modified/i);
+  assert.match(review.textContent, /beetroot .* × 1/i);
+  assert.doesNotMatch(review.textContent, /Tomatoes/);
+  assert.equal(swapped.cartTotalEl.textContent, "₹40.00");
   assert.equal(vm.runInContext("getOrders()[0].status", swapped.context), "Pending");
 
   // 6. Page opened showing ₹0.00 (no pending order), then a ₹500 order appears before Pay Now -> refused and refreshed
@@ -1590,4 +1597,80 @@ test("farmerLogin.html validates credentials and toggles aria-invalid", () => {
   assert.equal(errorEl.textContent, "");
   assert.equal(username.getAttribute("aria-invalid"), null);
   assert.equal(win.location.href, "farmerdashboard.html");
+});
+
+test("an old pending-order button cannot initiate a refund after payment in another tab", () => {
+  for (const notify of [true, false]) {
+    const pending = { id: "A", items: [{ id: "p1", qty: 1 }], status: "Pending" };
+    const list = new FakeElement("div", "order-list");
+    const ctx = loadAppContext({
+      elements: { "order-list": list },
+      storageInitial: { orders: JSON.stringify([pending]) },
+    });
+    ctx.document.dispatch("DOMContentLoaded");
+    const stale = list.querySelector("button");
+    const paid = JSON.stringify([{ ...pending, status: "Paid", paidAt: Date.now() }]);
+    ctx.localStorage.setItem("orders", paid);
+    if (notify) {
+      ctx.window.dispatch("storage", { key: "orders" });
+      assert.match(list.textContent, /Cancel and refund/);
+    }
+    stale.dispatch("click");
+    assert.equal(ctx.localStorage.getItem("orders"), paid);
+    assert.match(ctx.alerts.at(-1), /review/i);
+    assert.match(list.textContent, /Cancel and refund/);
+    list.querySelector("button").dispatch("click");
+    assert.equal(ctx.context.getOrders()[0].status, "Cancelled");
+    assert.match(ctx.alerts.at(-1), /refunded/i);
+    ctx.localStorage.clear();
+    ctx.window.dispatch("storage", { key: null });
+    assert.match(list.textContent, /No orders/);
+  }
+});
+
+test("remove unavailable products individually and retain the other items and checkout ID", () => {
+  const good = { id: "p1", qty: 2, note: "keep" };
+  const items = [{ id: "gone", qty: 1 }, { id: "missing", qty: 3 }, good];
+  const list = new FakeElement("div", "cart-items");
+  const checkout = new FakeElement("button", "checkout-btn");
+  const total = new FakeElement("span", "cart-total");
+  const ctx = loadAppContext({
+    elements: { "cart-items": list, "cart-total": total, "checkout-btn": checkout },
+    storageInitial: { cart: JSON.stringify({ items, checkoutId: "pending" }) },
+  });
+  ctx.document.dispatch("DOMContentLoaded");
+  assert.match(list.textContent, /Unavailable item \(gone\)/);
+  assert.equal(total.textContent, "80.00");
+  assert.equal(checkout.disabled, true);
+  list.querySelector("button").dispatch("click");
+  assert.deepEqual(JSON.parse(ctx.localStorage.getItem("cart")), { items: items.slice(1), checkoutId: "pending" });
+  assert.equal(checkout.disabled, true);
+  list.querySelector("button").dispatch("click");
+  assert.deepEqual(JSON.parse(ctx.localStorage.getItem("cart")), { items: [good], checkoutId: "pending" });
+  assert.equal(checkout.disabled, false);
+  assert.equal(ctx.localStorage.getItem("orders"), null);
+});
+
+test("an unavailable cart row cannot delete changed or malformed data", () => {
+  const list = new FakeElement("div", "cart-items");
+  const original = JSON.stringify([{ id: "gone", qty: 1 }]);
+  const ctx = loadAppContext({
+    elements: { "cart-items": list, "cart-total": new FakeElement("span") },
+    storageInitial: { cart: original },
+  });
+  for (const next of [[{ id: "gone", qty: 2 }], [{ id: "gone", qty: 1 }, null]]) {
+    ctx.localStorage.setItem("cart", original);
+    ctx.context.renderCart();
+    const stale = list.querySelector("button");
+    assert.doesNotMatch(list.textContent, /empty/i);
+    ctx.localStorage.setItem("cart", JSON.stringify(next));
+    stale.dispatch("click");
+    assert.equal(ctx.localStorage.getItem("cart"), JSON.stringify(next));
+  }
+  ctx.localStorage.setItem("cart", original);
+  ctx.context.renderCart();
+  list.querySelector("button").dispatch("click");
+  assert.match(list.textContent, /empty/i);
+  ctx.context.addToCart("p1");
+  assert.deepEqual(JSON.parse(ctx.localStorage.getItem("cart")), [{ id: "p1", qty: 1 }]);
 });
