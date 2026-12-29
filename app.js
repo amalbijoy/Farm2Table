@@ -147,6 +147,12 @@ function serializeOrderItems(items) {
   return JSON.stringify(sanitizeCartItems(items));
 }
 
+// A removed and re-added product can occupy a different row on retry.
+// Keep duplicates and quantities significant, and leave display order intact.
+function checkoutItemsKey(items) {
+  return JSON.stringify(sanitizeCartItems(items).map(item => [item.id, item.qty]).sort());
+}
+
 function createLegacyOrderSnapshot(order, index, orders) {
   // Legacy rows can share the same items and price. Keep all identifying
   // fields, and only trust an ambiguous index while history is unchanged.
@@ -303,6 +309,40 @@ function adjustCartItem(id, step, allowNew) {
     }
     return cart;
   });
+}
+
+// The entire history is stored under one key. Hold the same origin-wide
+// lock across each synchronous read, validation and write, including checkout.
+function withOrderLock(change) {
+  const key = "farm2table-orders";
+  const unavailable = () => {
+    alert("Could not coordinate orders between tabs. Check browser storage and try again.");
+    return false;
+  };
+  try {
+    if (navigator.locks) {
+      return navigator.locks.request(key, change).catch(unavailable);
+    }
+    // On origins without Web Locks, overlapping IndexedDB readwrite
+    // transactions on the same store are exclusive. Orders stay in localStorage.
+    const request = indexedDB.open(key, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("lock");
+    request.onerror = unavailable;
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        const tx = db.transaction("lock", "readwrite");
+        tx.onabort = unavailable;
+        tx.objectStore("lock").get(key).onsuccess = () => change();
+      } catch {
+        unavailable();
+      } finally {
+        db.close();
+      }
+    };
+  } catch {
+    unavailable();
+  }
 }
 
 function readOrders() {
@@ -630,7 +670,7 @@ function checkout() {
     alert("The previous order was cancelled. Review your cart and check out again to place a new order.");
     return;
   } else if (existing.status !== "Pending" || calculateOrderTotal(existing) !== total ||
-             serializeOrderItems(existing.items) !== serializeOrderItems(items)) {
+             checkoutItemsKey(existing.items) !== checkoutItemsKey(items)) {
     alert(existing.status === "Pending"
       ? "Your cart differs from the pending order. Restore the original items or cancel that order first."
       : "This order has changed. Review your orders and cart before continuing.");
@@ -653,13 +693,13 @@ function setupCheckout() {
     if (displayedCart !== previous) cartNeedsReview = true;
   });
   if (!btn) return;
-  btn.addEventListener("click", () => {
+  btn.addEventListener("click", () => withOrderLock(() => {
     try {
       checkout();
     } catch {
       alert("Checkout could not finish. Check browser storage and retry with the same cart.");
     }
-  });
+  }));
 }
 
 const CANCELLATION_WINDOW_MS = 4 * 60 * 60 * 1000;
@@ -742,13 +782,13 @@ function renderOrders() {
       cancelBtn.type = "button";
       cancelBtn.className = "btn secondary small";
       cancelBtn.textContent = order.status === "Paid" ? "Cancel and refund" : "Cancel Order";
-      cancelBtn.addEventListener("click", () => {
+      cancelBtn.addEventListener("click", () => withOrderLock(() => {
         if (order.id) {
           cancelOrder(order.id, order);
         } else {
           cancelLegacyOrder(createLegacyOrderSnapshot(order, index, orders));
         }
-      });
+      }));
 
       actions.appendChild(cancelBtn);
       el.appendChild(actions);
@@ -852,7 +892,7 @@ if (typeof document !== "undefined") {
 
     const clearBtn = document.getElementById("clear-orders-btn");
     if (clearBtn) {
-      clearBtn.addEventListener("click", clearDeliveredOrders);
+      clearBtn.addEventListener("click", () => withOrderLock(clearDeliveredOrders));
     }
   });
 }

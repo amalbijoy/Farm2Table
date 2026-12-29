@@ -54,9 +54,11 @@ Names, prices, images, ratings, delivery states, and order information are sampl
 
 Unavailable products appear in the cart with a removal button. Remove them individually to resume checkout. The payment screen shows product names and quantities, so an equal-price substitution is visible before a second payment attempt. Delivery updates when another tab changes an order. If you click an outdated cancellation button, review the refreshed order before retrying.
 
+Checkout, payment, cancellation and history clearing use the same Web Lock across tabs, with an IndexedDB transaction as a fallback. The order list stays in local storage. If neither coordination mechanism is available, order changes stop. Payment is disabled for missing or completed orders.
+
 All payments and refunds are simulated in the browser. If storage fails during checkout, retry with the same cart. The saved checkout ID lets the app resume the pending order after a reload.
 
-Cart edits preserve an unfinished checkout. Restore the original items to resume it, or cancel the pending order before checking out with different items. If another tab already completed payment, editing the cart starts a separate purchase after review. Payment requires a nonempty order with known products and a positive total. For legacy orders without IDs, the app checks the whole stored row. If identical rows make a selection ambiguous and the history changes, review the refreshed list before acting.
+Cart edits preserve an unfinished checkout. Restore the same products and quantities in any order to resume it, or cancel the pending order before checking out with different items. If another tab already completed payment, editing the cart starts a separate purchase after review. Payment requires a nonempty order with known products and a positive total. For legacy orders without IDs, the app checks the whole stored row. If identical rows make a selection ambiguous and the history changes, review the refreshed list before acting.
 
 If you cancel that pending order, the first checkout attempt releases its old ID and leaves your items in the cart. Review the cart and click Checkout again to create a separate order. If cancellation cannot read order history, it leaves the order unchanged and prompts you to retry.
 
