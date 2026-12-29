@@ -172,6 +172,7 @@ function loadAppContext({ storageInitial = {}, elements = {}, queryMap = {}, ext
     localStorage,
     document,
     window: win,
+    navigator: { locks: { request: (_key, run) => Promise.resolve(run()) } },
     alert: (msg) => alerts.push(String(msg)),
     crypto: { randomUUID: () => "uuid-fixed-1234" },
     URLSearchParams,
@@ -1673,4 +1674,72 @@ test("an unavailable cart row cannot delete changed or malformed data", () => {
   assert.match(list.textContent, /empty/i);
   ctx.context.addToCart("p1");
   assert.deepEqual(JSON.parse(ctx.localStorage.getItem("cart")), [{ id: "p1", qty: 1 }]);
+});
+
+test("payments read the shared history only after acquiring the order lock", () => {
+  const pending = ["A", "B"].map(id => ({
+    id, status: "Pending", items: [{ id: "p1", qty: 1 }], total: 40,
+  }));
+  const storage = createStorage({ orders: JSON.stringify(pending) });
+  const queue = [];
+  const locks = { request(name, run) {
+    return new Promise(resolve => queue.push({ name, execute: () => resolve(run()) }));
+  } };
+  const pages = pending.map(order => loadPaymentContext({
+    search: "?orderId=" + order.id,
+    extraGlobals: { localStorage: storage, navigator: { locks } },
+  }));
+  pages.forEach(page => page.payBtn.dispatch("click"));
+  assert.equal(queue.length, 2);
+  assert.equal(queue[0].name, queue[1].name);
+  assert.deepEqual(JSON.parse(storage.getItem("orders")), pending);
+  queue[1].execute();
+  queue[0].execute();
+  const statuses = JSON.parse(storage.getItem("orders")).map(row => row.status);
+  assert.deepEqual(statuses, ["Paid", "Paid"]);
+  for (const page of pages) assert.equal(page.window.location.href, "delivery.html");
+});
+
+test("a failed lock cannot report payment success or change an order", async () => {
+  const orders = [{ id: "A", status: "Pending", items: [{ id: "p1", qty: 1 }] }];
+  const locks = { request: () => Promise.reject(new Error("unavailable")) };
+  const page = loadPaymentContext({ orders, extraGlobals: { navigator: { locks } } });
+  page.payBtn.dispatch("click");
+  await Promise.resolve();
+  assert.match(page.alerts.at(-1), /coordinate/);
+  assert.equal(page.localStorage.getItem("orders"), JSON.stringify(orders));
+});
+
+test("restoring products in another order resumes only an identical checkout", () => {
+  const items = [{ id: "p1", qty: 1 }, { id: "p2", qty: 1 }];
+  const orders = JSON.stringify([{ id: "retry", status: "Pending", items, total: 160 }]);
+  const cart = JSON.stringify({ items, checkoutId: "retry" });
+  const ctx = loadAppContext({ storageInitial: { cart, orders } });
+  ctx.context.changeCartQty("p1", -1);
+  ctx.context.addToCart("p10"); // same price but a different product
+  ctx.context.checkout();
+  assert.equal(ctx.window.location.href, "");
+  ctx.context.changeCartQty("p10", -1);
+  ctx.context.addToCart("p1");
+  ctx.context.checkout();
+  assert.equal(ctx.window.location.href, "payment.html?orderId=retry");
+  assert.equal(ctx.localStorage.getItem("cart"), "[]");
+  assert.equal(ctx.localStorage.getItem("orders"), orders);
+});
+
+test("Pay Now is disabled until the requested pending order is available", () => {
+  const order = { id: "A", status: "Pending", items: [{ id: "p1", qty: 1 }] };
+  for (const orders of [[], [{ ...order, id: "B" }], [{ ...order, status: "Paid" }]]) {
+    const page = loadPaymentContext({ orders, search: "?orderId=A" });
+    assert.equal(page.payBtn.disabled, true);
+    assert.match(page.payBtn.textContent, /No pending/);
+    page.localStorage.setItem("orders", JSON.stringify([order]));
+    page.window.dispatch("storage", { key: "orders" });
+    assert.equal(page.payBtn.disabled, false);
+    assert.equal(page.cartTotalEl.textContent, "₹40.00");
+    page.localStorage.setItem("orders", JSON.stringify([{ ...order, id: "B" }]));
+    page.window.dispatch("storage", { key: "orders" });
+    assert.equal(page.payBtn.disabled, true);
+    assert.equal(page.cartTotalEl.textContent, "₹0.00");
+  }
 });

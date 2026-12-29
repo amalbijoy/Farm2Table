@@ -233,6 +233,8 @@
       }
 
       if (targetIndex < 0) {
+        payButton.disabled = true;
+        if (requestedOrderId !== "") payButton.textContent = "No pending order";
         displayOrderItems([]);
         resetActiveOrder();
         updateDisplayedTotal(0);
@@ -333,7 +335,17 @@
       return true;
     }
 
-    document.getElementById("pay-btn").addEventListener("click", processPayment);
+    document.getElementById("pay-btn").addEventListener("click", () => withOrderLock(processPayment));
+    window.addEventListener("storage", event => {
+      if (event.key !== "orders" && event.key !== null) return;
+      // Never silently replace a reviewed snapshot with a different order.
+      if (activeOrderTotal === null) {
+        loadCartTotal();
+      } else if (getRequestedOrderId() !== null) {
+        const orders = getOrders();
+        if (orders[findBoundOrderIndex(orders)]?.status !== "Pending") loadCartTotal();
+      }
+    });
 
     // Preload pending order total
     loadCartTotal();
